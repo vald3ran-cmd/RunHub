@@ -116,8 +116,9 @@ function RootNav() {
         }
       }
 
-      // 3) AdMob SDK init - solo se UMP autorizza (o nessun UMP richiesto)
-      if (isAdMobAvailable) {
+      // 3) AdMob SDK init - solo se UMP autorizza (o nessun UMP richiesto).
+      //    Su Android il modulo nativo è escluso (react-native.config.js).
+      if (isAdMobAvailable && Platform.OS !== 'android') {
         try {
           if (!snapshot || snapshot.canRequestAds) {
             await initializeAdMob();
@@ -194,7 +195,7 @@ function RootNav() {
     const inOnboarding = segments[0] === 'onboarding';
     const inCompleteProfile = String(segments[1] || '') === 'complete-profile';
     // Public routes accessible without auth (legal documents must be readable pre-signup)
-    const PUBLIC_ROUTES = ['terms', 'privacy'];
+    const PUBLIC_ROUTES = ['terms', 'privacy', 'lab-preview'];
     const isPublic = PUBLIC_ROUTES.includes(String(segments[0] || ''));
     if (!user && !inAuth && !isPublic) {
       router.replace('/(auth)/login');
@@ -209,9 +210,27 @@ function RootNav() {
       if (!user.onboarding_completed) {
         router.replace('/onboarding');
       } else {
-        router.replace('/(tabs)/home');
+        router.replace('/(tabs)/lab');
       }
     }
+  }, [user, loading, segments]);
+
+  // ─── Onboarding Lab 1.6 (one-shot post-login) ──────────────
+  // Mostra il tour delle 3 schermate Lab/Importa/AI Coach al primo accesso
+  // dopo l'aggiornamento 1.6. Persistente via AsyncStorage.
+  useEffect(() => {
+    if (loading || !user || user.needs_profile_completion || !user.onboarding_completed) return;
+    const seg0 = segments[0] as string | undefined;
+    const inLabOnboarding = seg0 === 'onboarding-lab';
+    const inAuthGroup = seg0 === '(auth)';
+    const inLegacyOnb = seg0 === 'onboarding';
+    if (inLabOnboarding || inAuthGroup || inLegacyOnb) return;
+    (async () => {
+      try {
+        const done = await AsyncStorage.getItem('runhub.onboarding16.done');
+        if (!done) router.replace('/onboarding-lab');
+      } catch {}
+    })();
   }, [user, loading, segments]);
 
   if (loading) {
@@ -228,6 +247,7 @@ function RootNav() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="plan/[id]" options={{ presentation: 'card' }} />
         <Stack.Screen name="workout/[id]" options={{ presentation: 'card' }} />
+        <Stack.Screen name="event/[id]" options={{ presentation: 'card' }} />
         <Stack.Screen name="run-active" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="premium" options={{ presentation: 'modal' }} />
         <Stack.Screen name="ai-generate" options={{ presentation: 'modal' }} />

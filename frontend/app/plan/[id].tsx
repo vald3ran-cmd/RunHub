@@ -7,11 +7,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { ChevronLeft, Lock, Home, Play, Sparkles, Star } from 'lucide-react-native';
 import { api } from '../../src/api';
-import { colors, spacing, radius, fonts, stepTypeColors, stepTypeLabels } from '../../src/theme';
+import { colors, imageScrim, spacing, radius, fonts, stepTypeColors, stepTypeLabels, getStepTypeLabel } from '../../src/theme';
+import { useT } from '../../src/i18n';
 
 export default function PlanDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { t } = useT();
   const [plan, setPlan] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -30,7 +32,7 @@ export default function PlanDetail() {
     return <View style={styles.loader}><ActivityIndicator color={colors.primary} size="large" /></View>;
   }
   if (!plan) {
-    return <View style={styles.loader}><Text style={{ color: colors.textSecondary }}>Piano non trovato</Text></View>;
+    return <View style={styles.loader}><Text style={{ color: colors.textSecondary }}>{t('plan_detail.not_found')}</Text></View>;
   }
 
   const openWorkout = (w: any) => {
@@ -49,7 +51,7 @@ export default function PlanDetail() {
   };
 
   const levelLabel = (l: string) =>
-    l === 'beginner' ? 'PRINCIPIANTE' : l === 'intermediate' ? 'INTERMEDIO' : 'ESPERTO';
+    l === 'beginner' ? t('plan_detail.level_beginner') : l === 'intermediate' ? t('plan_detail.level_intermediate') : t('plan_detail.level_expert');
   const levelColor = (l: string) =>
     l === 'beginner' ? colors.success : l === 'intermediate' ? colors.warning : colors.primary;
 
@@ -63,12 +65,12 @@ export default function PlanDetail() {
         >
           <View style={styles.heroTint} />
           <LinearGradient
-            colors={['transparent', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0.95)']}
+            colors={imageScrim}
             style={StyleSheet.absoluteFillObject}
           />
           <SafeAreaView edges={['top']} style={{ width: '100%', flex: 1 }}>
             <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} activeOpacity={0.7}>
-              <ChevronLeft size={24} color="#fff" strokeWidth={2.4} />
+              <ChevronLeft size={24} color={colors.white} strokeWidth={2.4} />
             </TouchableOpacity>
             <View style={styles.heroContent}>
               <View style={styles.badgeRow}>
@@ -77,20 +79,20 @@ export default function PlanDetail() {
                 </View>
                 {plan.is_ai_generated ? (
                   <View style={[styles.badge, { backgroundColor: colors.primary }]}>
-                    <Sparkles size={10} color="#fff" strokeWidth={2.4} />
+                    <Sparkles size={10} color={colors.white} strokeWidth={2.4} />
                     <Text style={[styles.badgeText, { marginLeft: 4 }]}>AI</Text>
                   </View>
                 ) : null}
                 {plan.is_premium && !plan.is_ai_generated ? (
                   <View style={[styles.badge, { backgroundColor: colors.warning }]}>
-                    <Star size={10} color="#fff" fill="#fff" />
+                    <Star size={10} color={colors.white} fill={colors.white} />
                     <Text style={[styles.badgeText, { marginLeft: 4 }]}>PREMIUM</Text>
                   </View>
                 ) : null}
               </View>
               <Text style={styles.heroTitle}>{plan.title.toUpperCase()}</Text>
               <Text style={styles.heroMeta}>
-                {plan.duration_weeks} settimane · {plan.workouts_per_week} sessioni/sett.
+                {t('plan_detail.meta', { weeks: plan.duration_weeks, sessions: plan.workouts_per_week })}
               </Text>
             </View>
           </SafeAreaView>
@@ -104,28 +106,28 @@ export default function PlanDetail() {
         {/* Locked plan banner */}
         {plan.locked ? (
           <View style={styles.lockBox}>
-            <View style={styles.lockIcon}><Lock size={20} color="#fff" strokeWidth={2.4} /></View>
+            <View style={styles.lockIcon}><Lock size={20} color={colors.white} strokeWidth={2.4} /></View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.lockTitle}>PIANO BLOCCATO</Text>
+              <Text style={styles.lockTitle}>{t('plan_detail.locked')}</Text>
               <Text style={styles.lockSub}>
-                Abbonati a Starter o superiore per avviare questo piano. Intanto puoi fare un run libero dalla Home.
+                {t('plan_detail.locked_sub')}
               </Text>
               <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
                 <TouchableOpacity
                   testID="locked-plan-home-button"
                   style={styles.homeBtn}
-                  onPress={() => router.replace('/(tabs)/home')}
+                  onPress={() => router.replace('/(tabs)/lab')}
                   activeOpacity={0.85}
                 >
                   <Home size={14} color={colors.textPrimary} strokeWidth={2.4} />
-                  <Text style={styles.homeBtnText}>HOME</Text>
+                  <Text style={styles.homeBtnText}>{t('plan_detail.home')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.lockBtn}
                   onPress={() => router.push('/premium')}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.lockBtnText}>UPGRADE</Text>
+                  <Text style={styles.lockBtnText}>{t('plan_detail.upgrade')}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -135,7 +137,7 @@ export default function PlanDetail() {
         {/* Allenamenti list */}
         <View style={styles.sectionHeaderRow}>
           <View style={styles.sectionDot} />
-          <Text style={styles.sectionHeaderText}>ALLENAMENTI</Text>
+          <Text style={styles.sectionHeaderText}>{t('plan_detail.workouts')}</Text>
         </View>
 
         <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
@@ -154,20 +156,20 @@ export default function PlanDetail() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.workoutTitle} numberOfLines={1}>{w.title}</Text>
                 <Text style={styles.workoutMeta} numberOfLines={1}>
-                  {w.estimated_duration_min} min · {w.estimated_distance_km} km
+                  {w.estimated_duration_min} {t('plan_detail.min')} · {w.estimated_distance_km} km
                 </Text>
                 <View style={styles.stepChips}>
-                  {uniqueTypes(w.steps).slice(0, 4).map((t: string) => (
-                    <View key={t} style={[styles.chip, { backgroundColor: (stepTypeColors[t] || colors.primary) + '22' }]}>
-                      <Text style={[styles.chipText, { color: stepTypeColors[t] || colors.primary }]}>
-                        {stepTypeLabels[t] || t}
+                  {uniqueTypes(w.steps).slice(0, 4).map((stepType: string) => (
+                    <View key={stepType} style={[styles.chip, { backgroundColor: (stepTypeColors[stepType] || colors.primary) + '22' }]}>
+                      <Text style={[styles.chipText, { color: stepTypeColors[stepType] || colors.primary }]}>
+                        {getStepTypeLabel(stepType, t)}
                       </Text>
                     </View>
                   ))}
                 </View>
               </View>
               <View style={styles.playWrap}>
-                <Play size={18} color="#fff" fill="#fff" strokeWidth={2.4} />
+                <Play size={18} color={colors.white} fill={colors.white} strokeWidth={2.4} />
               </View>
             </TouchableOpacity>
           ))}
@@ -192,11 +194,11 @@ const styles = StyleSheet.create({
   hero: { height: 300, justifyContent: 'flex-end' },
   heroTint: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(255,107,31,0.16)',
+    backgroundColor: colors.primaryTint,
   },
   backBtn: {
     width: 40, height: 40, borderRadius: 20,
-    backgroundColor: 'rgba(0,0,0,0.35)',
+    backgroundColor: colors.overlaySoft,
     alignItems: 'center', justifyContent: 'center',
     margin: spacing.md,
   },
@@ -209,16 +211,16 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: radius.sm,
   },
-  badgeText: { color: '#fff', fontSize: 10, fontFamily: fonts.headingBold, letterSpacing: 1 },
+  badgeText: { color: colors.white, fontSize: 10, fontFamily: fonts.headingBold, letterSpacing: 1 },
   heroTitle: {
-    color: '#fff',
+    color: colors.white,
     fontSize: 28,
     fontFamily: fonts.heading,
     letterSpacing: -0.6,
     lineHeight: 32,
   },
   heroMeta: {
-    color: 'rgba(255,255,255,0.85)',
+    color: colors.onDark,
     fontSize: 13,
     fontFamily: fonts.bold,
     marginTop: 4,
@@ -348,7 +350,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
   },
   lockBtnText: {
-    color: '#fff',
+    color: colors.white,
     fontFamily: fonts.headingBold,
     fontSize: 11,
     letterSpacing: 1,

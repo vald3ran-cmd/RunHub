@@ -1,131 +1,105 @@
+/**
+ * Tab navigator — RunHub 1.6 Lab Edition.
+ * 5 tab visibili: Lab · Diario · Importa · Allenamenti · Profilo.
+ * Tab legacy (home/run/history/plans) restano accessibili come route ma
+ * sono nascoste dalla tab bar (href: null) per non rompere link interni.
+ *
+ * Stile Light Blue: tab bar bianca, border sottile, accent blu, icone Ionicons.
+ */
 import { Tabs } from 'expo-router';
-import { View, StyleSheet, Platform, Image, ImageSourcePropType } from 'react-native';
-import { colors } from '../../src/theme';
+import { StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { useT } from '../../src/i18n';
+import { tokens } from '../../src/design-system';
 
-// Custom PNG tab icons (designed by user). They have transparent BG
-// and use white + orange outline. Active/inactive states use opacity.
-const ICONS = {
-  home:    require('../../assets/icons/tab/tab-home.png'),
-  plans:   require('../../assets/icons/tab/tab-plans.png'),
-  run:     require('../../assets/icons/tab/tab-run.png'),
-  history: require('../../assets/icons/tab/tab-history.png'),
-  profile: require('../../assets/icons/tab/tab-profile.png'),
-} as const;
+const { brand, neutral, text } = tokens;
 
-type TabKey = keyof typeof ICONS;
+type IoniconName = keyof typeof Ionicons.glyphMap;
 
-function TabIcon({ source, focused, size = 30 }: { source: ImageSourcePropType; focused: boolean; size?: number }) {
-  return (
-    <Image
-      source={source}
-      resizeMode="contain"
-      style={{
-        width: size,
-        height: size,
-        opacity: focused ? 1 : 0.7,
-        // Slight upscale on focused tab for visual feedback
-        transform: [{ scale: focused ? 1.08 : 1 }],
-      }}
-    />
-  );
-}
+const tabIcon = (name: string) => ({ color, focused }: { color: string; focused: boolean }) => (
+  <Ionicons
+    name={(focused ? name : `${name}-outline`) as IoniconName}
+    size={focused ? 24 : 22}
+    color={color}
+  />
+);
 
 export default function TabsLayout() {
   const { t } = useT();
+  const insets = useSafeAreaInsets();
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.textMuted,
+        tabBarActiveTintColor: brand.primary,
+        tabBarInactiveTintColor: text.muted,
         tabBarStyle: {
-          backgroundColor: '#0A0A0A',
-          borderTopColor: colors.border,
+          backgroundColor: neutral.card,
+          borderTopColor: neutral.border,
           borderTopWidth: StyleSheet.hairlineWidth,
-          height: Platform.OS === 'ios' ? 84 : 72,
-          paddingBottom: Platform.OS === 'ios' ? 24 : 12,
-          paddingTop: 10,
+          // Somma l'inset di sistema (home indicator iOS, barra gesti/pulsanti Android edge-to-edge)
+          height: 60 + insets.bottom,
+          paddingBottom: 8 + insets.bottom,
+          paddingTop: 8,
         },
         tabBarLabelStyle: {
           fontSize: 10,
-          fontWeight: '700',
-          letterSpacing: 0.8,
+          fontWeight: '600',
+          letterSpacing: 0.3,
           marginTop: 2,
         },
       }}
     >
+      {/* ─── TABS VISIBILI (ordine 1.6 Lab Edition) ────────────── */}
       <Tabs.Screen
-        name="home"
+        name="lab"
         options={{
-          title: t('tabs.home'),
-          tabBarIcon: ({ focused }) => <TabIcon source={ICONS.home} focused={focused} />,
+          title: t('tabs.lab') || 'Lab',
+          tabBarIcon: tabIcon('flask'),
         }}
       />
       <Tabs.Screen
-        name="plans"
+        name="diario"
         options={{
-          title: t('tabs.plans'),
-          tabBarIcon: ({ focused }) => <TabIcon source={ICONS.plans} focused={focused} />,
+          title: t('tabs.diario') || 'Diario',
+          tabBarIcon: tabIcon('book'),
         }}
       />
       <Tabs.Screen
-        name="run"
+        name="importa"
         options={{
-          // Center "FAB-style" tab: bigger, with branded orange circle behind
-          title: '',
-          tabBarIcon: ({ focused }) => (
-            <View style={[styles.runIcon, focused && styles.runIconFocused]}>
-              <Image
-                source={ICONS.run}
-                resizeMode="contain"
-                style={styles.runIconImg}
-              />
-            </View>
-          ),
+          title: t('tabs.importa') || 'Importa',
+          tabBarIcon: tabIcon('watch'),
         }}
       />
       <Tabs.Screen
-        name="history"
+        name="allenamenti"
         options={{
-          title: t('tabs.history'),
-          tabBarIcon: ({ focused }) => <TabIcon source={ICONS.history} focused={focused} />,
+          title: t('tabs.allenamenti') || 'Allenamenti',
+          tabBarIcon: tabIcon('calendar'),
+        }}
+      />
+      <Tabs.Screen
+        name="eventi"
+        options={{
+          title: t('tabs.eventi') || 'Eventi',
+          tabBarIcon: tabIcon('people'),
         }}
       />
       <Tabs.Screen
         name="profile"
         options={{
           title: t('tabs.profile'),
-          tabBarIcon: ({ focused }) => <TabIcon source={ICONS.profile} focused={focused} />,
+          tabBarIcon: tabIcon('person'),
         }}
       />
+
+      {/* ─── TABS LEGACY (nascoste ma route ancora navigabili) ──── */}
+      <Tabs.Screen name="home" options={{ href: null }} />
+      <Tabs.Screen name="plans" options={{ href: null }} />
+      <Tabs.Screen name="run" options={{ href: null }} />
+      <Tabs.Screen name="history" options={{ href: null }} />
     </Tabs>
   );
 }
-
-const styles = StyleSheet.create({
-  runIcon: {
-    backgroundColor: colors.primary,
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: -22,
-    borderWidth: 5,
-    borderColor: '#0A0A0A',
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.45,
-    shadowRadius: 14,
-    elevation: 8,
-  },
-  runIconFocused: {
-    shadowOpacity: 0.7,
-    shadowRadius: 18,
-  },
-  runIconImg: {
-    width: 32,
-    height: 32,
-  },
-});

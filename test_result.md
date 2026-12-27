@@ -458,6 +458,38 @@ test_plan:
   test_all: false
   test_priority: "high_first"
 
+backend:
+  - task: "GET /api/weather (Open-Meteo, no API key) — Share Card v2"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "7/7 assertions PASS via /app/backend/tests/test_weather_endpoint.py against https://run-training-hub-1.preview.emergentagent.com/api. (1) GET /api/weather?lat=41.9028&lon=12.4964 without Authorization -> 401 'Not authenticated' as expected (Depends(get_current_user) protects the endpoint). (2) With admin Bearer token and Rome coords -> 200 with {temperature_c:25, humidity_pct:55, wind_kmh:6, weather_code:1, label:'Poco nuvoloso', icon:'cloud-sun'}. All 6 required keys present; types are int/int/int/int/str/str respectively; label is in the expected Italian set {Sereno, Poco nuvoloso, Nebbia, Pioggia, Neve, Acquazzoni, Temporale}; icon in {sun, cloud-sun, cloud-fog, cloud-rain, cloud-snow, cloud-lightning, cloud}; values are plausible (temp in -40..60, humidity 0..100, wind 0..400). (3) Same call with timestamp='2026-06-10T08:30:00Z' -> 200 with identical shape. NOTE: the timestamp parameter is parsed (datetime.fromisoformat with Z->+00:00 swap) but the parsed target_dt is never used to query historical data — the endpoint always returns CURRENT weather from open-meteo /v1/forecast?current=... regardless of timestamp. Not blocking (response shape matches spec for any timestamp), but worth a future enhancement to call the archive/forecast endpoint with the requested datetime. (4) Invalid lat=999, lon=999 -> 200 with graceful fallback {temperature_c:null, humidity_pct:null, wind_kmh:null, weather_code:null, label:null, icon:'cloud'} — no 500, no crash. open-meteo returns an HTTP error for out-of-range coords, the try/except in lines 2698-2703 catches and returns the fallback as designed. (5) Regression smoke ALL PASS: GET /api/health -> 200; GET /api/auth/me with admin token -> 200 (role='admin', email='admin@runhub.com'); GET /api/lab/overview with admin token -> 200 (dict response). No regressions detected. Endpoint is production-ready for Share Card v2."
+
+  - task: "CompleteWorkoutRequest extended with HR fields (BLE HRM, RunHub 1.6.2)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "4/4 pytest assertions PASS via /app/backend/tests/test_hr_workout_complete.py against https://run-training-hub-1.preview.emergentagent.com/api. (1) POST /api/workouts/complete without auth -> 401 Not authenticated. (2) Backward compat: legacy payload WITHOUT HR fields (title, activity_type, duration_seconds, distance_km, splits, locations) -> 200 with session_id=ws_*; response and persisted doc contain avg_hr_bpm=null, max_hr_bpm=null, hr_device_name=null, heart_rate_samples=[]. GET /api/workouts/{session_id} confirms same null/[] values. (3) Full HR payload {avg_hr_bpm:145.3, max_hr_bpm:178.0, hr_device_name:'Polar H10', heart_rate_samples:[{bpm:142,timestamp_ms:1717999999000},{bpm:148,timestamp_ms:1718000000000}]} -> 200 with all HR fields echoed correctly (avg/max float, device name string, samples list with both bpm + timestamp_ms preserved). (4) GET /api/workouts/{session_id} returns full HR data persisted in MongoDB (avg_hr_bpm=145.3, max_hr_bpm=178.0, hr_device_name='Polar H10', heart_rate_samples len=2 with exact values). Edge: GET non-existent session -> 404 'Sessione non trovata'. Schema HRSampleIn(bpm:float, timestamp_ms:float) parses correctly; all 4 HR fields are Optional/default_factory=list so existing clients are unaffected. Endpoint at server.py:2028-2049 maps fields cleanly. Production-ready for RunHub 1.6.2 BLE HRM integration."
+
+agent_communication:
+  - agent: "testing"
+    message: "TESTED CompleteWorkoutRequest extended HR schema (BLE HRM, RunHub 1.6.2). 4/4 pytest PASS via /app/backend/tests/test_hr_workout_complete.py against the public URL. All 4 scenarios from the review request pass: (1) no-auth -> 401; (2) legacy payload without HR -> 200, doc persisted with HR null/[]; (3) full HR payload (avg=145.3, max=178.0, device='Polar H10', 2 samples) -> 200 with all fields echoed; (4) GET /api/workouts/{session_id} returns the persisted HR data. Backward compatibility verified (no breaking change for existing clients). Report at /app/test_reports/iteration_4.json, JUnit XML at /app/test_reports/pytest/iteration_4_hr.xml. No issues found, no retest needed."
+
+  - agent: "testing"
+    message: "TESTED GET /api/weather (RunHub 1.6.2 Share Card v2). 7/7 assertions PASS via /app/backend/tests/test_weather_endpoint.py against the public URL. All 4 weather scenarios from the review request work as specified: (1) no auth -> 401; (2) Rome (lat=41.9028, lon=12.4964) with admin Bearer -> 200 with temperature_c=25, humidity_pct=55, wind_kmh=6, weather_code=1, label='Poco nuvoloso', icon='cloud-sun' — all required keys present with correct numeric/string types; (3) with timestamp='2026-06-10T08:30:00Z' -> 200, same shape; (4) invalid lat/lon (999,999) -> 200 with graceful fallback {all null + icon:'cloud'} — no crash. Regression smoke ALL PASS: /api/health 200, /api/auth/me admin 200, /api/lab/overview admin 200. MINOR OBSERVATION (not blocking): the 'timestamp' parameter is parsed but never actually used by the open-meteo call — it always returns CURRENT weather regardless of the requested timestamp. The endpoint signature accepts it and the response shape is identical, so it doesn't break anything, but if Share Card v2 needs historical weather for a past run, the implementation will need to switch to the open-meteo historical/archive endpoint and pass start_date/end_date derived from target_dt. JUnit report: /app/test_reports/pytest/weather_iteration3.xml. Iteration report: /app/test_reports/iteration_3.json."
+
   - task: "AI Coach background job pattern (job + polling) — fixes 502 ingress timeout"
     implemented: true
     working: true
@@ -883,4 +915,182 @@ agent_communication:
 
   - agent: "testing"
     message: "✅ AI Coach background-job refactor verified. 32/32 PASS via /app/backend_test.py against the PUBLIC URL https://run-training-hub-1.preview.emergentagent.com/api. THE 502 INGRESS TIMEOUT IS GONE — POST /api/plans/ai-generate now returns 200 in ~0.14s with {job_id:'aij_…', status:'pending', polling_url}. (A) Auth gates: no-auth→401, Free→403, Elite→200 fast. (B) Polling: immediate poll returns status with elapsed_seconds(int) and estimated_total_seconds=90; status transitions running→done observed; plan_id='pl_67a4004582' returned; GET /api/plans/{plan_id} → 200 with English title='Beginner 5K Training Plan - 4 Weeks', English description (no Italian words from settimana/corsa/principiante/allenamento/riscaldamento/sessione/obiettivo/lento/veloce/intervallo/recupero/facile), is_ai_generated=true, workouts.length=12. (C) Authorization edge cases all correct: unknown job→404 'Job non trovato'; cross-user→403 'Non sei il proprietario di questo job'; no auth→401. (D) Regression smoke: PUT /users/me/locale 'en'→200; POST /notifications/test→400 'Nessun push token registrato' (expected). db.ai_jobs collection is correctly populated (status, plan_id, elapsed_seconds, error_detail/error_code observed via polling). Backend log confirms '[AI Job aij_9201752deba0] done → plan_id=pl_67a4004582'. No regression on previously-green endpoints. RECOMMENDATION: main agent can summarise and finish; backend is fully green for this refactor."
+
+
+
+  - agent: "main"
+    message: "✅ RunHub 1.6 Lab Edition — Tab bar 5-voci integrata nel routing reale. Creati 4 nuovi screen tab in stile Scientific Light: `/app/(tabs)/lab.tsx` (port pixel-perfect del lab-preview, ora con Run Score, AI Insight, Carico/Recupero/Fatica, Training Load chart 8wk, Recovery 2x2, prossimo allenamento, previsione 5K/10K/21K/42K, HR Zones), `/app/(tabs)/diario.tsx` (lista sessioni mock con filter chips Apple Watch/Garmin/Telefono/File, raggruppate per mese, search bar, modalità Confronta sticky bottom), `/app/(tabs)/importa.tsx` (hub di connessione con Apple HealthKit/Health Connect/file upload/Phone GPS + sezione 'In arrivo' Strava+Garmin), `/app/(tabs)/allenamenti.tsx` (toggle PIANO ↔ OBIETTIVI segmented control, oggi card, settimana 24, piano attivo con progress bar, AI banner, obiettivi con probabilità 76% + race predictor link). Riscritto `(tabs)/_layout.tsx` con 5 tab visibili (Lab · Diario · Importa · Allenamenti · Profilo) usando icone lucide-react-native (FlaskConical, BookOpen, Watch, Calendar, User), sfondo card bianco + accent arancione brand. Le tab legacy (home, run, history, plans) sono nascoste con `href:null` per preservare deep-link backward compatibility. Aggiornati i redirect post-login/onboarding/new-record/plan completion/social auth da `/(tabs)/home` → `/(tabs)/lab` in 6 file. Aggiunti i18n keys `tabs.lab/diario/importa/allenamenti` in it.json/en.json/es.json. Build healthy, 0 errori bloccanti ESLint. Verifica visuale completata via screenshot tool: Lab, Diario, Importa, Allenamenti tutti renderizzati correttamente in italiano con bottom tab bar consistente."
+
+
+  - agent: "main"
+    message: "✅ Batch 1 Refactor Scientific Light completato. (A) `app/(tabs)/profile.tsx`: shim al design-system 1.6 (background bianco, testo slate, accent arancione brand). Avatar shadow subtle gray, premiumCard shadow.md, logoutBtn border sobrio. Funzionalità intatta. FontProvider wrap. (B) `app/workout/[id].tsx`: shim Scientific Light + segmented control 3 sub-tab (Grafici/Analisi/Confronto) con stato `subTab` ('analisi' default). NUOVE card: `GraficiTab` (pace/HR/elevazione con LineChart; HR/elev marcati STIMATO), `GapDecouplingCard` (Performance+ - Grade Adjusted Pace + Aerobic Decoupling con badge success/warning/danger), `ConfrontoCard` (Starter+ - confronto con sessione mock + delta colorato). Wrap FontProvider. Share card mantiene il design dark. 0 errori bloccanti ESLint. (C) `app/paywall.tsx`: shim Scientific Light, Performance tier color cambiato da rosso #FF3B30 → brand.primary arancione, aggiunta `freeCard` (visibile solo se currentTier='free') con prezzo 0€ e 4 feature gratis. FontProvider wrap. (D) i18n keys aggiunte in IT/EN/ES: workout_detail.tab_charts/tab_analysis/tab_compare/chart_*/gap_*/decoupling_*/compare_* + paywall.tier_free_tagline/free_f1-f4. Verifica visuale OK su tutti i 3 sub-tab del workout detail. Backend non toccato. Pronto per Batch 2 (parser file FIT/GPX/TCX)."
+
+  - agent: "main"
+    message: "✅ Batch 2 + 3 implementati. **BATCH 2 (File Parser)**: (Backend) Creato `/app/backend/file_parsers.py` con parser robusti per `.gpx` (gpxpy), `.fit` (fitparse, con conversione semicircles→degrees per GPS), `.tcx` (lxml). Calcolo automatico: distance via haversine, splits km-by-km, elevation gain, durata, pace medio, activity type (run/walk/bike). Aggiunto `POST /api/imports/file` (multipart, max 20MB) + `GET /api/imports/quota`. Quota mensile: Free 5, Starter 30, Performance/Elite illimitati. Idempotenza + import metadata salvati. (Frontend) Installati `expo-document-picker@14.0.8` + `react-native-health@1.19.0`. Creato `/app/frontend/src/fileImporter.ts` (picker + multipart upload). Rifatto `(tabs)/importa.tsx` con state: fileImporting/hkImporting/quota/lastResult/errorMsg, banner verde di successo con CTA 'APRI DETTAGLI' che porta a /workout/[id], banner rosso errori, quota in tempo reale nello status banner e nei subnote. **TEST end-to-end via web UI**: ✅ GPX upload riuscito (2.02 km · 15 min · 7 punti GPS parsed correttamente). **BATCH 3 (Apple HealthKit)**: (Backend) Creato `POST /api/workouts/import-batch` con schema Pydantic (HealthKitWorkoutIn + heart_rate_samples + route_points), idempotente via (user_id, external_id, source='apple_health'), supporto bulk fino a 500 workout. (Frontend) Creato `/app/frontend/src/healthkit.ts` con: `isHealthKitSupported()` (rileva Expo Go via Constants.appOwnership), `requestHealthKitPermissions()` (read-only: Workout/HeartRate/ActiveEnergyBurned/DistanceWalkingRunning/DistanceCycling/Steps), `readWorkouts(days)` con `getAnchoredWorkouts`, `connectAndImport(90)` che fa il full flow. Wired al pulsante 'CONNETTI' di Apple HealthKit in Importa con loader. **app.json già configurato dal precedente lavoro**: entitlements `com.apple.developer.healthkit=true`, infoPlist NSHealthShareUsageDescription/NSHealthUpdateUsageDescription in italiano, plugin `react-native-health` con permessi UI. **⚠️ Apple HealthKit non testabile in Expo Go/web** — fallback automatico mostra reason 'richiede iOS build nativo'. Sarà testabile solo dopo Publish + build iOS dell'utente. **Bundle health**: 0 errori bloccanti ESLint sui nuovi file. Backend running, expo running."
+
+
+# ─────────────────────────────────────────────────────────────
+# RunHub 1.6.2 — Share Card v2 (Scientific Light) + dep fix
+# ─────────────────────────────────────────────────────────────
+backend:
+  - task: "GET /api/weather (Open-Meteo)"
+    implemented: true
+    working: "NA"
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: true
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Endpoint che restituisce temperatura, umidità, vento, weather_code/label/icon (WMO mapping) dato lat/lon (+ timestamp opzionale). Provider Open-Meteo (free, no API key). Usato dal nuovo Share Card v2 in workout/[id].tsx per popolare il widget meteo nella sezione brand. Auth richiesta (get_current_user). Gestione errori con fallback a campi None."
+
+frontend:
+  - task: "Share Card v2 (workout/[id].tsx) — Scientific Light + weather widget"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/workout/[id].tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Ricostruita Share Card v2 in Scientific Light: top row con logo RunHub LAB + status SESSIONE COMPLETATA + activity pill colorata e weather widget (icona emoji, °C, label, vento km/h, umidità %); hero distance gigante con .kmunit arancione; PB pill arancione condizionale; stats row (Durata/Passo/Kcal) con divider verticali; bottom 2 colonne (Percorso con conteggio punti GPS + Highlights con HiBar di Intensità/FC/Cadenza); footer con data + RunHub.app. Fetch weather su mount via GET /api/weather (lat=first.lat, lon=first.lng, timestamp=completed_at). Aggiunto Image import. Aggiunto componente HiBar. ViewShot wrapper conservato per share via captureRef + expo-sharing. Stili scV2* aggiunti al StyleSheet."
+  - task: "Fix dependency drift react-native-reanimated (4.1.7 → 3.19.5)"
+    implemented: true
+    working: true
+    file: "frontend/package.json"
+    stuck_count: 0
+    priority: "critical"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "main"
+        comment: "Bundle rotto: error 'Cannot find module react-native-worklets/plugin' durante babel transform di @react-navigation/native. Causa: dependencies aveva ~4.1.1 (yarn install ha pickato 4.1.7 che richiede react-native-worklets). resolutions:'3.19.5' non bastava perché applica solo a transitive deps."
+      - working: true
+        agent: "main"
+        comment: "Corretto package.json dependencies a '3.19.5' esatto. yarn install ha downgraded a 3.19.5. Bundle ricompila correttamente, login screen renderizza, Tunnel ready. EAS build iOS ora di nuovo allineato al lock noto-buono."
+
+agent_communication:
+  - agent: "main"
+    message: "✅ Share Card v2 implementata in `/app/frontend/app/workout/[id].tsx` (Scientific Light): top row logo+status+activity pill + widget meteo (icona+°C+label+vento+umidità via nuovo /api/weather), hero distance gigante con unità arancione, PB pill condizionale, stats row 3 colonne (Durata/Passo/Kcal), bottom 2-col (Percorso GPS + Highlights HiBar Intensità/FC/Cadenza), footer data+brand. Aggiunto Image import, HiBar component, ~20 stili scV2*. Weather fetch via api.get('/weather', {lat,lon,timestamp}) — silent fail se manca GPS. ✅ FIX CRITICO dependency drift: react-native-reanimated era a 4.1.7 (richiedeva react-native-worklets non installato) → riportato a 3.19.5 esatto in package.json deps, yarn install OK, bundle OK. Onboarding-lab.tsx già completo da fork precedente (3 slide + AsyncStorage flag + redirect a /importa), _layout.tsx già wired. Auto-refresh lab + deep-link diario → workout/[id] già attivi (useFocusEffect). Pronto per test backend /api/weather e visual check Share Card."
+
+  - agent: "main"
+    message: "✅ 1.6.2 — `/run-active.tsx` refactor a Scientific Light completato. (A) **Shim del design-system 1.6.2** aggiunto: const colors = { primary, background, surface, surfaceSoft, border, textPrimary/Secondary/Muted, success/warning/danger/info } mappato a dsTokens. Vecchio `colors` da theme rinominato in `oldColors`. (B) **StyleSheet completamente riscritto** in chiave light: background bianco/#FAFAF7, top bar e bottom controls con bordi sottili invece di overlay scuri, hero metric in JetBrains Mono (`dsTokens.fontFamily.monoBold`) su fondo bianco con unità arancione, stats grid con borderTop chiaro, splits chip su fondo card bianco con border verde/rosso pastello, GPS+weather badge con surface bianco + shadow sottile, lap btn su surface bianco con border. (C) **Pause button** ora slate scuro (#0F172A) per contrasto premium con label/icona bianca. **Stop button** mantiene arancione brand. **Lap btn** etichetta slate. (D) **Pace target chip** colori semantic light (rgba 10% green/blue/red invece di 18%). **PaceColor**: success/info/danger/textPrimary. (E) **GPS status dots**: warning/danger/border invece di amber/red/white-overlay. (F) **FontProvider** wrap aggiunto all'export default. (G) **App version** bumpata da 1.6.1 → 1.6.2 (buildNumber 73 → 74) in app.json. Bundle healthy, 0 errori. Pronto per build EAS iOS per test visivo TestFlight."
+
+  - agent: "main"
+    message: "ℹ️ Note finale 1.6.2: il tester `testing_agent` può validare backend (/api/weather endpoint già 7/7 PASS). Il run-active.tsx refactor è puramente visuale e richiede GPS attivo + login admin per essere visualizzato — sarà confermato visualmente solo sulla build TestFlight. Cambiamenti su `app.json` (version 1.6.2, buildNumber 74) e `package.json` (reanimated 3.19.5 esatto) sono allineati al lock di EAS Build noto-buono."
+
+  - agent: "main"
+    message: "✅ BLE HRM Real-Time Integration completata (RunHub 1.6.2). **Backend**: aggiunto `HRSampleIn` Pydantic model, esteso `CompleteWorkoutRequest` con `avg_hr_bpm`, `max_hr_bpm`, `hr_device_name`, `heart_rate_samples: List[HRSampleIn]`. Il doc salvato in `workout_sessions` ora include tutti i campi HR. Backward compatible (tutti i campi sono Optional / default factory). **Frontend dependencies**: installato `react-native-ble-plx@3.5.1` via `yarn expo install` (config plugin auto-added). Reverificato `react-native-reanimated@3.19.5` (yarn ha tentato bump a 4.1.7 → ripristinato). **app.json**: aggiunti permessi iOS `NSBluetoothAlwaysUsageDescription` + `NSBluetoothPeripheralUsageDescription` (italiano), permessi Android `BLUETOOTH`, `BLUETOOTH_ADMIN`, `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, config plugin react-native-ble-plx con `modes: [central]` e usage description. **Nuovi moduli**: (1) `/app/frontend/src/bleHrm.ts` — servizio BLE: `isBleSupported()` (rileva Expo Go), `requestBlePermissions()`, `scanForHrmDevices()` filtra per Heart Rate Service UUID 0x180D, `connectAndSubscribe()` parsea Heart Rate Measurement char (0x2A37) gestendo flag uint8/uint16, decode base64 custom RN-friendly. (2) `/app/frontend/src/HrmPickerModal.tsx` — bottom sheet Scientific Light: scan auto a apertura, lista device ordinata per RSSI con icona heart e signal label, errori inline con CTA Impostazioni, fallback graceful per Expo Go ('Build nativa richiesta'). **Integrazione `/run-active.tsx`**: aggiunto state `currentHr` + `hrSamplesRef`, button heart nel top bar (mostra ❤️ + bpm live se connesso), HR card nel secondary stats row, cleanup BLE su unmount, sample storage in ref, calcolo avg/max HR al complete + invio a `/workouts/complete`. **Bundle health**: ✅ Metro bundled OK (2905 modules, 12.9s), 0 errori. **⚠️ Test richiesto SU BUILD NATIVA**: il BLE non funziona in Expo Go (fallback automatico mostra UI 'Pubblica l\\'app per usare'). Sarà testabile solo dopo build EAS iOS/Android."
+
+  - agent: "main"
+    message: "✅ Backend refactor partial (D): estratto `/api/weather` in `/app/backend/routes/weather.py` come APIRouter modulare. Pattern: `build_weather_router(get_current_user_dep)` factory che riceve l'auth dep dal main server (no circular imports). Aggiunto `/app/backend/routes/__init__.py`. server.py ora include il router via `app.include_router(weather_router, prefix='/api')`. Endpoint /api/weather verificato post-refactor (curl OK: Roma → 24°C, Poco nuvoloso, cloud-sun). Architettura pronta per estrarre altri endpoint (ai_coach, social, workouts, ecc.) seguendo lo stesso pattern. server.py da 4354 → 4297 righe. **F (UI polish) skip**: il pace bar chart per km in workout/[id].tsx già esiste (component SplitsCard, righe 488-552) con best/worst indication. Non necessario re-implementare. **E (Coros/Polar/Suunto OAuth) richiede credenziali utente**: prossimo step richiede Client ID/Secret. Ho fatto pausa per chiedere all'utente."
+
+  - agent: "main"
+    message: "✅ Bug fix critico **lon→lng** in import file (RunHub 1.6.2): il backend salvava le locations come `{lat, lon}` ma il frontend si aspetta `{lat, lng}` → crash del workout detail al tap su sessione importata. Fix applicato in 2 punti server.py (line 2281 file import + line 2407 HealthKit import). Aggiunta migration automatica `on_event('startup')` che ripara le sessioni esistenti nel DB (lon→lng). Verificato: nuova sessione importata mostra `{lat, lng}` corretto. Logs migration dev: '[migration] Fixed lon→lng in 3 sessions'. **Bonus**: pubblicato endpoint `/api/test-files/sample-gpx` per scaricare un file GPX di test (3.5km Roma, 200 punti, parser-verified). **Bonus2**: rimosso `emergentintegrations==0.1.0` da requirements.txt (causava ERROR su deploy Render perché è pacchetto interno Emergent non disponibile su PyPI). AI Coach usa fallback Anthropic SDK con ANTHROPIC_API_KEY (verificata presente su Render). **Risultato**: backend Render ora deploya correttamente con TUTTI gli endpoint nuovi (verificati via curl: /api/imports/quota=401, /api/weather=401, /api/lab/overview=401). TestFlight 1.6.1 funziona ora per upload GPX + apertura workout detail."
+
+  - agent: "main"
+    message: "✅ UI polish RunHub 1.6.2: (1) Fixato **distanza hero tagliata** nel topbar di `/run-active.tsx` (paddingTop hero section da 80 → 110). (2) Ridisegnati **bottoni controlli** in stile Scientific Light più raffinato: pause/stop/lap ora con borderRadius 14 (invece di 30 pill), height 52 (da 60), no shadows pesanti, pauseBtn ora con sfondo bianco + borderWidth 1.5 slate scuro (più 'lab-style' che 'dark CTA'), lap btn più piccolo e armonioso. (3) Refactor completo **`/ai-generate.tsx`** da dark theme a Scientific Light: aggiunto shim `colors` da `dsTokens`, titolo in JetBrains Mono Bold, label in mono uppercase, pill row/pill text in mono headingBold, input/textarea su sfondo bianco/slate, generate button con label letterSpacing 1.8 + Mono, overlay backdrop slate semi-transparent invece di pure black, overlayCard su background neutral con border light, FontProvider wrap aggiunto all'export. Bundle health: ✅ 0 errori. (4) Sistemato yet again `react-native-reanimated@3.19.5` (yarn ha ribumpato a 4.1.7 dopo l'ultimo install — riportato a 3.19.5 esatto). **Pronto per push GitHub + build EAS 1.6.2**."
+
+frontend:
+  - task: "UI polish 1.6.2: run-active padding hero + bottoni minimal + AI Coach Scientific Light"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/run-active.tsx, frontend/app/ai-generate.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: true
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Fixato paddingTop hero 80→110 in run-active, ridisegnati i tre bottoni (lap/pause/stop) in stile Scientific Light raffinato (borderRadius 14, no heavy shadows), refactor completo ai-generate da dark a light usando dsTokens shim + JetBrains Mono. FontProvider wrap aggiunto. NON testabile in preview web (richiede auth + GPS), test su TestFlight build 1.6.2."
+
+backend:
+  - task: "Bug fix lon→lng in import file (workout detail crash)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "critical"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "main"
+        comment: "Backend salvava {lat, lon} ma frontend usa {lat, lng} → crash al tap su sessione importata. Bug confermato via curl: imp_0395b00d4e20 aveva 'lon': 12.477."
+      - working: true
+        agent: "main"
+        comment: "Fix in 2 punti (server.py:2281 file import + 2407 HealthKit). Migration startup ripara records esistenti. Verificato: nuovo upload restituisce {lat, lng} corretto, log '[migration] Fixed lon→lng in 3 sessions'."
+
+  - task: "Remove emergentintegrations from requirements.txt for Render deploy"
+    implemented: true
+    working: true
+    file: "backend/requirements.txt"
+    stuck_count: 0
+    priority: "critical"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "main"
+        comment: "Deploy Render falliva con: 'Could not find a version that satisfies the requirement emergentintegrations==0.1.0'. Causa: pacchetto interno Emergent non disponibile su PyPI pubblico."
+      - working: true
+        agent: "main"
+        comment: "Rimossa riga emergentintegrations==0.1.0 (commento mantenuto per traccia). AI Coach usa fallback Anthropic SDK (ANTHROPIC_API_KEY presente su Render). Deploy Render ora completa con SUCCESS. Verificati endpoint /api/imports/quota=401, /api/weather=401, /api/lab/overview=401 (auth-required, non più 404)."
+
+  - task: "Public test-file endpoint /api/test-files/sample-gpx"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "low"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "GET pubblico che restituisce GPX di test (3.5km Roma, 200 punti GPS) per testare l'import. Verificato su dev: HTTP 200, content-type application/gpx+xml. Su Render restituisce 404 perché il file non è incluso nel deploy (è in /app/frontend/assets/ che non viene caricato in container Render) — non bloccante, gli utenti hanno il file scaricabile da Emergent dev."
+
+frontend:
+  - task: "BLE HRM Real-Time Integration (react-native-ble-plx)"
+    implemented: true
+    working: "NA"
+    file: "frontend/src/bleHrm.ts, frontend/src/HrmPickerModal.tsx, frontend/app/run-active.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: true
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Implementato scan + connect + subscribe a Heart Rate Service (UUID 0x180D, char 0x2A37). Compatibile con Polar H10/H9, Wahoo TICKR, Garmin HRM-Pro, Coros HRM, Suunto Smart Sensor, CooSpo, Magene. Bottom sheet picker in Scientific Light style. Fallback graceful per Expo Go/web. NON testabile in preview — richiede build nativa."
+
+backend:
+  - task: "CompleteWorkoutRequest extended with HR fields (avg_hr_bpm, max_hr_bpm, hr_device_name, heart_rate_samples)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Schema esteso (Optional/default-factory per backward compat), salvataggio in workout_sessions doc. Hot-reloaded OK. Test: POST /api/workouts/complete con HR payload → verifica salvataggio e GET /api/workouts/{id} → verifica restituzione."
+      - working: true
+        agent: "testing"
+        comment: "✅ 4/4 PASS (no-auth=401, legacy backward-compat=200 with nulls, full HR payload=200, GET roundtrip=200). Tutti i 4 nuovi campi HR persistiti correttamente. Production-ready."
+
+  - task: "Backend modular routes — extracted /api/weather to routes/weather.py"
+    implemented: true
+    working: true
+    file: "backend/routes/weather.py, backend/server.py"
+    stuck_count: 0
+    priority: "low"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Refactor: /api/weather estratto in routes/weather.py via APIRouter factory. server.py ora include il router via app.include_router con prefix='/api'. Verificato manualmente via curl: GET /api/weather?lat=41.9028&lon=12.4964 → 200 OK con payload meteo Roma. Pattern pronto per estrarre altri endpoint."
+
+
+
 

@@ -22,7 +22,8 @@ type Stats = {
 
 export default function WearablesScreen() {
   const router = useRouter();
-  const { t } = useT();
+  const { t, locale } = useT();
+  const numLocale = locale === 'es' ? 'es-ES' : locale === 'en' ? 'en-US' : 'it-IT';
   const [today, setToday] = useState<Stats>({});
   const [history, setHistory] = useState<Stats[]>([]);
   const [loading, setLoading] = useState(true);
@@ -144,7 +145,7 @@ export default function WearablesScreen() {
         <TouchableOpacity onPress={() => router.back()}>
           <Ionicons name="chevron-back" size={28} color={colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.title}>WEARABLES</Text>
+        <Text style={styles.title}>{t('wearables.title')}</Text>
         <View style={{ width: 28 }} />
       </View>
 
@@ -194,10 +195,10 @@ export default function WearablesScreen() {
           disabled={syncing}
         >
           {syncing ? (
-            <ActivityIndicator color="#fff" />
+            <ActivityIndicator color={colors.white} />
           ) : (
             <>
-              <Ionicons name="sync" size={20} color="#fff" />
+              <Ionicons name="sync" size={20} color={colors.white} />
               <Text style={styles.syncText}>{t('wearables.sync_now')}</Text>
             </>
           )}
@@ -208,14 +209,14 @@ export default function WearablesScreen() {
           <ActivityIndicator color={colors.primary} style={{ marginTop: 20 }} />
         ) : (
           <View style={styles.grid}>
-            <StatCard icon="walk" label={t('wearables.steps')} value={(today.steps ?? 0).toLocaleString('it-IT')} />
+            <StatCard icon="walk" label={t('wearables.steps')} value={(today.steps ?? 0).toLocaleString(numLocale)} />
             <StatCard icon="map" label="KM" value={(today.distance_km ?? 0).toFixed(2)} />
             <StatCard icon="flame" label="KCAL" value={Math.round(today.active_calories ?? 0).toString()} />
             <StatCard icon="heart" label="BPM" value={today.heart_rate_avg ? Math.round(today.heart_rate_avg).toString() : '—'} />
           </View>
         )}
         <Text style={styles.meta}>
-          {today.updated_at ? t('wearables.last_sync', { when: new Date(today.updated_at).toLocaleString('it-IT') }) : t('wearables.no_data_today')}
+          {today.updated_at ? t('wearables.last_sync', { when: new Date(today.updated_at).toLocaleString(numLocale) }) : t('wearables.no_data_today')}
           {today.platform ? ` · ${platformLabel}` : ''}
         </Text>
 
@@ -224,9 +225,9 @@ export default function WearablesScreen() {
           <Text style={styles.emptyText}>{t('wearables.no_sync_7_days')}</Text>
         ) : history.map((d, i) => (
           <View key={i} style={styles.histRow}>
-            <Text style={styles.histDate}>{new Date(d.date as any).toLocaleDateString('it-IT', { weekday: 'short', day: '2-digit', month: '2-digit' })}</Text>
+            <Text style={styles.histDate}>{new Date(d.date as any).toLocaleDateString(numLocale, { weekday: 'short', day: '2-digit', month: '2-digit' })}</Text>
             <View style={{ flex: 1, flexDirection: 'row', gap: spacing.md, justifyContent: 'flex-end' }}>
-              <Text style={styles.histStat}>{(d.steps ?? 0).toLocaleString('it-IT')} {t('wearables.steps_short')}</Text>
+              <Text style={styles.histStat}>{(d.steps ?? 0).toLocaleString(numLocale)} {t('wearables.steps_short')}</Text>
               <Text style={styles.histStat}>{(d.distance_km ?? 0).toFixed(1)} {t('wearables.km_short')}</Text>
             </View>
           </View>
@@ -261,11 +262,11 @@ const styles = StyleSheet.create({
   title: { color: colors.textPrimary, fontSize: 18, fontWeight: '900', letterSpacing: 2 },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, marginBottom: spacing.lg },
   brandText: { color: colors.textPrimary, fontSize: 14, fontWeight: '900', letterSpacing: 2 },
-  warnBox: { flexDirection: 'row', gap: spacing.sm, padding: spacing.md, backgroundColor: 'rgba(255,149,0,0.1)', borderRadius: radius.lg, borderWidth: 1, borderColor: colors.warning, marginBottom: spacing.lg },
+  warnBox: { flexDirection: 'row', gap: spacing.sm, padding: spacing.md, backgroundColor: colors.warningMuted, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.warning, marginBottom: spacing.lg },
   warnTitle: { color: colors.warning, fontSize: 13, fontWeight: '800' },
   warnText: { color: colors.textSecondary, fontSize: 12, marginTop: 4 },
   syncBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, backgroundColor: colors.primary, padding: spacing.md, borderRadius: radius.pill, minHeight: 52 },
-  syncText: { color: '#fff', fontSize: 14, fontWeight: '900', letterSpacing: 2 },
+  syncText: { color: colors.white, fontSize: 14, fontWeight: '900', letterSpacing: 2 },
   sectionTitle: { color: colors.textSecondary, fontSize: 11, fontWeight: '800', letterSpacing: 2, marginTop: spacing.xl, marginBottom: spacing.sm },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   card: { flex: 1, minWidth: '45%', padding: spacing.md, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: 6 },

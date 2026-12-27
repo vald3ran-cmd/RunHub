@@ -16,7 +16,7 @@ from typing import List, Optional, Dict, Any
 
 import bcrypt
 import jwt
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, UploadFile, File
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -24,6 +24,9 @@ from pydantic import BaseModel, Field, EmailStr
 
 import stripe
 from anthropic import AsyncAnthropic
+
+# File parsers (Batch 2 — import .gpx/.fit/.tcx)
+from file_parsers import parse_activity_file, SUPPORTED_EXTENSIONS
 # emergentintegrations is only available inside Emergent's container.
 # On Render production the import will fail and we fall back to direct Anthropic SDK.
 try:
@@ -59,6 +62,35 @@ api_router = APIRouter(prefix="/api")
 async def health_check():
     """Public health check endpoint for Render / uptime monitors."""
     return {"status": "ok", "service": "runhub-backend", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+@api_router.get("/test-files/sample-gpx")
+async def download_test_gpx():
+    """Download di un file GPX di test (3.5 km Roma) per testare l'import."""
+    from fastapi.responses import FileResponse
+    import os
+    path = "/app/frontend/assets/test-files/runhub-test-3.5km.gpx"
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Test file non disponibile")
+    return FileResponse(
+        path,
+        media_type="application/gpx+xml",
+        filename="runhub-test-3.5km.gpx",
+    )
+
+
+@api_router.get("/play-store-assets/{filename}")
+async def download_play_store_asset(filename: str):
+    """Download asset Play Store (icon-512.png, feature-graphic-1024x500.png)."""
+    from fastapi.responses import FileResponse
+    import os
+    allowed = {"icon-512.png", "feature-graphic-1024x500.png"}
+    if filename not in allowed:
+        raise HTTPException(status_code=404, detail="Asset non disponibile")
+    path = f"/app/frontend/assets/play-store/{filename}"
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Asset non trovato")
+    return FileResponse(path, media_type="image/png", filename=filename)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -536,6 +568,10 @@ class SessionSplit(BaseModel):
     total_sec: int
     pace_min_per_km: float
 
+class HRSampleIn(BaseModel):
+    bpm: float
+    timestamp_ms: float  # unix epoch ms
+
 class CompleteWorkoutRequest(BaseModel):
     workout_id: Optional[str] = None
     plan_id: Optional[str] = None
@@ -548,6 +584,11 @@ class CompleteWorkoutRequest(BaseModel):
     elevation_gain_m: Optional[float] = None
     splits: Optional[List[SessionSplit]] = None
     locations: List[SessionLocation] = []
+    # BLE HRM data (RunHub 1.6.2+)
+    avg_hr_bpm: Optional[float] = None
+    max_hr_bpm: Optional[float] = None
+    hr_device_name: Optional[str] = None
+    heart_rate_samples: List[HRSampleIn] = Field(default_factory=list)
 
 class CheckoutRequest(BaseModel):
     package_id: str  # "monthly" or "yearly"
@@ -1690,6 +1731,102 @@ async def ai_generate_status(job_id: str, user: dict = Depends(get_current_user)
     }
 
 
+async def _build_athlete_context(user_id: str, locale: str) -> Optional[str]:
+    """Costruisce un blocco di context con metriche reali dalle ultime sessioni
+    dell'atleta (importate o registrate). Usato dall'AI Coach v2 per personalizzare
+    il piano. Ritorna None se l'utente non ha dati significativi."""
+    now = datetime.now(timezone.utc)
+    start_30 = now - timedelta(days=30)
+    sessions = await db.workout_sessions.find(
+        {"user_id": user_id, "completed_at": {"$gte": start_30}},
+        {"_id": 0, "distance_km": 1, "duration_seconds": 1, "avg_pace_min_per_km": 1,
+         "avg_hr_bpm": 1, "completed_at": 1, "import_source": 1, "activity_type": 1},
+    ).sort("completed_at", -1).to_list(200)
+
+    # Normalizza datetime per evitare errori tz-naive vs tz-aware
+    for s in sessions:
+        ca = s.get("completed_at")
+        if isinstance(ca, datetime) and ca.tzinfo is None:
+            s["completed_at"] = ca.replace(tzinfo=timezone.utc)
+
+    if len(sessions) < 2:
+        # Niente abbastanza dati: skip personalizzazione
+        return None
+
+    weeks = 4
+    weekly_km = [0.0] * weeks
+    weekly_sessions = [0] * weeks
+    for s in sessions:
+        days_ago = (now - s["completed_at"]).days
+        w = min(weeks - 1, days_ago // 7)
+        weekly_km[w] += float(s.get("distance_km") or 0)
+        weekly_sessions[w] += 1
+
+    paces = [s.get("avg_pace_min_per_km") for s in sessions
+             if s.get("avg_pace_min_per_km") and (s.get("distance_km") or 0) >= 1]
+    avg_pace = sum(paces) / len(paces) if paces else None
+    best_pace = min(paces) if paces else None
+
+    # Distanze tipiche
+    distances = [s.get("distance_km") or 0 for s in sessions]
+    avg_distance = sum(distances) / len(distances) if distances else 0
+    max_distance = max(distances) if distances else 0
+
+    # HR data
+    hr_values = [s.get("avg_hr_bpm") for s in sessions if s.get("avg_hr_bpm")]
+    avg_hr = (sum(hr_values) / len(hr_values)) if hr_values else None
+
+    # Sources
+    sources = set(s.get("import_source") or "phone" for s in sessions)
+    sources_str = ", ".join(sorted(sources))
+
+    def pace_str(p):
+        if not p: return "n/a"
+        m, s = int(p), int((p - int(p)) * 60)
+        return f"{m}:{s:02d}/km"
+
+    if locale == "en":
+        return (
+            "## ATHLETE FITNESS CONTEXT (real data, last 30 days)\n"
+            f"- Total sessions: {len(sessions)} (avg {len(sessions)/4.0:.1f}/week)\n"
+            f"- Weekly km (most recent → 4w ago): {' → '.join(f'{k:.1f}' for k in weekly_km[::-1])}\n"
+            f"- Average pace: {pace_str(avg_pace)} | Best pace: {pace_str(best_pace)}\n"
+            f"- Average distance: {avg_distance:.1f} km | Longest: {max_distance:.1f} km\n"
+            + (f"- Average HR: {avg_hr:.0f} bpm\n" if avg_hr else "")
+            + f"- Data sources: {sources_str}\n"
+            "\nUse this context to: (1) calibrate target paces to the athlete's real fitness, "
+            "(2) progress volume gradually from current weekly km, (3) avoid prescribing distances/paces "
+            "the athlete cannot yet handle, (4) include recovery weeks if training load is high. "
+            "DO NOT mention this context block in your response — use it silently."
+        )
+    if locale == "es":
+        return (
+            "## CONTEXTO DE FORMA FÍSICA (datos reales, últimos 30 días)\n"
+            f"- Sesiones totales: {len(sessions)} (promedio {len(sessions)/4.0:.1f}/semana)\n"
+            f"- Km por semana (reciente → hace 4s): {' → '.join(f'{k:.1f}' for k in weekly_km[::-1])}\n"
+            f"- Ritmo medio: {pace_str(avg_pace)} | Mejor ritmo: {pace_str(best_pace)}\n"
+            f"- Distancia media: {avg_distance:.1f} km | Más larga: {max_distance:.1f} km\n"
+            + (f"- FC media: {avg_hr:.0f} ppm\n" if avg_hr else "")
+            + f"- Fuentes: {sources_str}\n"
+            "\nUsa este contexto para calibrar los ritmos objetivo, progresar gradualmente "
+            "el volumen y evitar sobrecargar al atleta. NO menciones este bloque en tu respuesta."
+        )
+    # IT default
+    return (
+        "## CONTESTO FORMA ATLETA (dati reali, ultimi 30 giorni)\n"
+        f"- Sessioni totali: {len(sessions)} (media {len(sessions)/4.0:.1f}/settimana)\n"
+        f"- Km per settimana (recente → 4 sett. fa): {' → '.join(f'{k:.1f}' for k in weekly_km[::-1])}\n"
+        f"- Pace medio: {pace_str(avg_pace)} | Pace migliore: {pace_str(best_pace)}\n"
+        f"- Distanza media: {avg_distance:.1f} km | Più lunga: {max_distance:.1f} km\n"
+        + (f"- FC media: {avg_hr:.0f} bpm\n" if avg_hr else "")
+        + f"- Fonti dati: {sources_str}\n"
+        "\nUSA questo contesto per: (1) calibrare i pace target sulla reale forma dell'atleta, "
+        "(2) progredire il volume gradualmente partendo dai km settimanali attuali, "
+        "(3) evitare di prescrivere distanze/pace insostenibili, (4) inserire settimane di scarico se il carico è alto. "
+        "NON menzionare questo blocco nella tua risposta — usalo silenziosamente come riferimento."
+    )
+
+
 async def _run_ai_generation(job_id: str, user: dict, data: AIGenerateRequest, user_locale: str):
     """Background task: runs Claude, parses JSON, persists plan, updates job status.
     Errors are captured and saved to the job doc (no HTTPException raised here)."""
@@ -1778,6 +1915,14 @@ async def _run_ai_generation(job_id: str, user: dict, data: AIGenerateRequest, u
         minutes=data.available_minutes,
         notes=data.notes or tpl["no_notes"],
     )
+
+    # ── AI Coach v2: inject athlete fitness context from imported/recorded sessions ─
+    try:
+        ctx_block = await _build_athlete_context(user["user_id"], user_locale)
+        if ctx_block:
+            prompt = f"{prompt}\n\n{ctx_block}"
+    except Exception as _ctx_err:
+        logger.warning(f"[AI Job {job_id}] athlete context fetch failed: {_ctx_err}")
 
     async def _mark_error(code: int, detail: str):
         try:
@@ -1927,6 +2072,10 @@ async def complete_workout(data: CompleteWorkoutRequest, user: dict = Depends(ge
         "elevation_gain_m": data.elevation_gain_m,
         "splits": [s.dict() for s in (data.splits or [])],
         "locations": [l.dict() for l in data.locations],
+        "avg_hr_bpm": data.avg_hr_bpm,
+        "max_hr_bpm": data.max_hr_bpm,
+        "hr_device_name": data.hr_device_name,
+        "heart_rate_samples": [s.dict() for s in (data.heart_rate_samples or [])],
         "completed_at": datetime.now(timezone.utc),
     }
     # ── Detect Personal Best BEFORE inserting (compare against previous sessions)
@@ -2045,6 +2194,326 @@ async def workout_detail(session_id: str, user: dict = Depends(get_current_user)
     if not doc:
         raise HTTPException(status_code=404, detail="Sessione non trovata")
     return doc
+
+
+@api_router.get("/workouts/{session_id}/similar")
+async def get_similar_workout(session_id: str, user: dict = Depends(get_current_user)):
+    """Trova la sessione più simile per distanza e tipo, escludendo quella corrente."""
+    current = await db.workout_sessions.find_one(
+        {"session_id": session_id, "user_id": user["user_id"]},
+        {"_id": 0, "distance_km": 1, "activity_type": 1, "completed_at": 1}
+    )
+    if not current:
+        raise HTTPException(status_code=404, detail="Sessione non trovata.")
+
+    dist = float(current.get("distance_km") or 0)
+    activity_type = current.get("activity_type") or "run"
+
+    if dist <= 0:
+        return {"found": False}
+
+    candidates = await db.workout_sessions.find(
+        {
+            "user_id": user["user_id"],
+            "session_id": {"$ne": session_id},
+            "activity_type": activity_type,
+            "distance_km": {"$gte": dist * 0.6, "$lte": dist * 1.4},
+            "duration_seconds": {"$gt": 0},
+        },
+        {"_id": 0, "session_id": 1, "distance_km": 1, "duration_seconds": 1,
+         "avg_pace_min_per_km": 1, "calories": 1, "completed_at": 1}
+    ).sort("completed_at", -1).to_list(length=20)
+
+    if not candidates:
+        return {"found": False}
+
+    best = min(candidates, key=lambda s: abs(float(s.get("distance_km") or 0) - dist))
+    best["found"] = True
+    return best
+
+
+@api_router.patch("/workouts/{session_id}/notes")
+async def update_workout_notes(session_id: str, body: dict, user=Depends(get_current_user)):
+    notes = body.get("notes", "")
+    if len(notes) > 2000:
+        raise HTTPException(status_code=400, detail="Note troppo lunghe (max 2000 caratteri).")
+    result = await db.workout_sessions.update_one(
+        {"session_id": session_id, "user_id": user["user_id"]},
+        {"$set": {"notes": notes, "updated_at": datetime.utcnow().isoformat()}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Sessione non trovata.")
+    return {"ok": True, "notes": notes}
+
+
+# ----------------- File Import (.fit / .gpx / .tcx) — Batch 2 -----------------
+# Quota mensile per tier (numero di file importati al mese)
+IMPORT_QUOTA_BY_TIER = {
+    "free": 15,
+    "starter": -1,       # -1 = illimitato
+    "performance": -1,
+    "elite": -1,
+}
+
+
+def _month_start_utc() -> datetime:
+    now = datetime.now(timezone.utc)
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+async def _imports_used_this_month(user_id: str) -> int:
+    count = await db.workout_sessions.count_documents({
+        "user_id": user_id,
+        "import_source": {"$in": ["fit", "gpx", "tcx"]},
+        "imported_at": {"$gte": _month_start_utc()},
+    })
+    return count
+
+
+@api_router.get("/imports/quota")
+async def imports_quota(user: dict = Depends(get_current_user)):
+    tier = user_tier(user)
+    limit = IMPORT_QUOTA_BY_TIER.get(tier, 5)
+    used = await _imports_used_this_month(user["user_id"])
+    return {
+        "tier": tier,
+        "monthly_limit": limit,            # -1 = unlimited
+        "used_this_month": used,
+        "remaining": (max(0, limit - used) if limit >= 0 else None),
+        "is_unlimited": limit < 0,
+    }
+
+
+@api_router.post("/imports/file")
+async def import_activity_file(
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+):
+    """
+    Carica un file .fit / .gpx / .tcx e crea una workout_session normalizzata.
+    Enforce quota mensile per tier (Free=5, Starter=30, Performance/Elite=illimitati).
+    """
+    # ── Verifica estensione ───────────────────────────────
+    filename = file.filename or ""
+    name_lc = filename.lower().strip()
+    if not any(name_lc.endswith(f".{ext}") for ext in SUPPORTED_EXTENSIONS):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Formato non supportato. Accettati: {', '.join(SUPPORTED_EXTENSIONS)}",
+        )
+
+    # ── Enforce quota ─────────────────────────────────────
+    tier = user_tier(user)
+    limit = IMPORT_QUOTA_BY_TIER.get(tier, 5)
+    if limit >= 0:
+        used = await _imports_used_this_month(user["user_id"])
+        if used >= limit:
+            raise HTTPException(
+                status_code=402,  # Payment Required (quota exceeded)
+                detail=f"Limite mensile raggiunto: {used}/{limit} file. Esegui upgrade per più import.",
+            )
+
+    # ── Leggi blob e dimensione (limit 20MB) ──────────────
+    blob = await file.read()
+    size_mb = len(blob) / (1024 * 1024)
+    if size_mb > 20:
+        raise HTTPException(status_code=413, detail=f"File troppo grande ({size_mb:.1f} MB). Limite: 20 MB.")
+    if size_mb < 0.0005:  # 500 bytes
+        raise HTTPException(status_code=400, detail="File vuoto o corrotto.")
+
+    # ── Parse ─────────────────────────────────────────────
+    try:
+        parsed = parse_activity_file(filename, blob)
+    except Exception as e:
+        logger.warning(f"File import parse error for {filename}: {e}")
+        raise HTTPException(status_code=400, detail=f"Impossibile leggere il file: {str(e)[:120]}")
+
+    if parsed.get("distance_km", 0) <= 0 and parsed.get("duration_seconds", 0) <= 0:
+        raise HTTPException(status_code=400, detail="File senza dati attività validi (distanza e durata = 0).")
+
+    # ── Build session doc ─────────────────────────────────
+    session_id = f"imp_{uuid.uuid4().hex[:12]}"
+    now_utc = datetime.now(timezone.utc)
+    started_at = parsed.get("started_at") or now_utc
+    if isinstance(started_at, datetime) and started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+
+    base_title = filename.rsplit(".", 1)[0][:80] or "Sessione importata"
+    activity = parsed.get("activity_type") or "run"
+    locations_min = parsed.get("locations") or []
+    # Convertiamo le locazioni nel formato SessionLocation (lat/lng) — il frontend usa "lng"
+    locations_doc = [{"lat": pt["lat"], "lng": pt["lon"]} for pt in locations_min if pt.get("lat") is not None]
+
+    doc = {
+        "session_id": session_id,
+        "user_id": user["user_id"],
+        "workout_id": None,
+        "plan_id": None,
+        "title": base_title,
+        "activity_type": activity,
+        "duration_seconds": int(parsed.get("duration_seconds") or 0),
+        "distance_km": float(parsed.get("distance_km") or 0),
+        "avg_pace_min_per_km": parsed.get("avg_pace_min_per_km"),
+        "calories": parsed.get("calories"),
+        "elevation_gain_m": parsed.get("elevation_gain_m"),
+        "splits": parsed.get("splits") or [],
+        "locations": locations_doc,
+        "completed_at": started_at,
+        # Import metadata
+        "import_source": parsed.get("raw_format"),   # 'fit' | 'gpx' | 'tcx'
+        "import_filename": filename,
+        "imported_at": now_utc,
+    }
+    await db.workout_sessions.insert_one(doc)
+    doc.pop("_id", None)
+
+    # Award badges (non bloccare se errore)
+    try:
+        newly = await award_badges(user["user_id"])
+        doc["newly_awarded_badges"] = newly
+    except Exception as e:
+        logger.error(f"badge award error post-import: {e}")
+        doc["newly_awarded_badges"] = []
+
+    # Ritorna anche quota aggiornata
+    used_after = await _imports_used_this_month(user["user_id"])
+    doc["import_quota"] = {
+        "tier": tier,
+        "monthly_limit": limit,
+        "used_this_month": used_after,
+        "remaining": (max(0, limit - used_after) if limit >= 0 else None),
+        "is_unlimited": limit < 0,
+    }
+    return doc
+
+
+# ----------------- Apple HealthKit batch import — Batch 3 -----------------
+class HealthKitHeartRateSample(BaseModel):
+    timestamp: str
+    bpm: float
+
+class HealthKitRoutePoint(BaseModel):
+    timestamp: Optional[str] = None
+    latitude: float
+    longitude: float
+    altitude: Optional[float] = None
+
+class HealthKitWorkoutIn(BaseModel):
+    external_id: str = Field(min_length=1)
+    activity_type: str = "run"        # 'run' | 'walk' | 'bike' | 'swim' | ...
+    started_at: str                   # ISO 8601
+    ended_at: str                     # ISO 8601
+    duration_seconds: int
+    distance_km: Optional[float] = None
+    calories: Optional[float] = None
+    avg_hr_bpm: Optional[float] = None
+    elevation_gain_m: Optional[float] = None
+    heart_rate_samples: List[HealthKitHeartRateSample] = Field(default_factory=list)
+    route_points: List[HealthKitRoutePoint] = Field(default_factory=list)
+
+class HealthKitBatchIn(BaseModel):
+    workouts: List[HealthKitWorkoutIn]
+
+
+@api_router.post("/workouts/import-batch")
+async def workouts_import_batch(
+    batch: HealthKitBatchIn,
+    user: dict = Depends(get_current_user),
+):
+    """
+    Riceve un batch di workout da Apple HealthKit (o Health Connect).
+    Idempotente: l'unione (user_id, external_id, import_source='apple_health')
+    impedisce duplicati. I record esistenti vengono aggiornati.
+
+    Free tier: max 90 workout per chiamata (basta per backfill 90 giorni).
+    """
+    if len(batch.workouts) > 500:
+        raise HTTPException(status_code=400, detail="Batch troppo grande (max 500 workout).")
+
+    inserted = 0
+    updated = 0
+    skipped = 0
+    now_utc = datetime.now(timezone.utc)
+    source = "apple_health"
+
+    for w in batch.workouts:
+        try:
+            started = datetime.fromisoformat(w.started_at.replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+        except Exception:
+            skipped += 1
+            continue
+
+        activity = _activity_from_string_str(w.activity_type)
+        session_id = f"hk_{uuid.uuid4().hex[:12]}"
+
+        doc = {
+            "session_id": session_id,
+            "user_id": user["user_id"],
+            "workout_id": None,
+            "plan_id": None,
+            "title": f"{activity.capitalize()} (Apple Salute)",
+            "activity_type": activity,
+            "duration_seconds": int(w.duration_seconds or 0),
+            "distance_km": float(w.distance_km or 0),
+            "avg_pace_min_per_km": (
+                round((float(w.duration_seconds or 0) / 60.0) / float(w.distance_km), 3)
+                if (w.distance_km and w.distance_km > 0 and w.duration_seconds and w.duration_seconds > 0)
+                else None
+            ),
+            "calories": w.calories,
+            "elevation_gain_m": w.elevation_gain_m,
+            "avg_hr_bpm": w.avg_hr_bpm,
+            "hr_samples_count": len(w.heart_rate_samples),
+            "splits": [],
+            "locations": [
+                {"lat": p.latitude, "lng": p.longitude}
+                for p in w.route_points
+            ],
+            "completed_at": started,
+            "import_source": source,
+            "import_external_id": w.external_id,
+            "imported_at": now_utc,
+        }
+
+        # Idempotenza
+        existing = await db.workout_sessions.find_one({
+            "user_id": user["user_id"],
+            "import_external_id": w.external_id,
+            "import_source": source,
+        }, {"_id": 1, "session_id": 1})
+
+        if existing:
+            doc["session_id"] = existing["session_id"]
+            await db.workout_sessions.update_one(
+                {"_id": existing["_id"]},
+                {"$set": doc},
+            )
+            updated += 1
+        else:
+            await db.workout_sessions.insert_one(doc)
+            inserted += 1
+
+    return {
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "total": len(batch.workouts),
+    }
+
+
+def _activity_from_string_str(s: Optional[str]) -> str:
+    if not s:
+        return "run"
+    s = str(s).lower()
+    if "bik" in s or "cycl" in s or "ride" in s:
+        return "bike"
+    if "walk" in s or "hike" in s:
+        return "walk"
+    if "swim" in s:
+        return "swim"
+    return "run"
 
 
 # ----------------- Referrals -----------------
@@ -2262,6 +2731,381 @@ async def stats_dashboard(user: dict = Depends(get_current_user)):
     }
 
     return {"days_7": days, "weeks_12": weeks, "totals": totals}
+
+
+# ---------- Lab Overview (Batch finale — aggrega tutti i dati per il Lab tab) ----------
+# ---------- Weather (Open-Meteo, no API key) — Share Card v2 ----------
+@api_router.get("/lab/overview")
+async def lab_overview(user: dict = Depends(get_current_user)):
+    """
+    Aggregato per il Lab dashboard: Run Score, training load, recovery, predizioni,
+    HR zones, prossimo workout, ultima sessione. Tutto in una sola call.
+    """
+    now = datetime.now(timezone.utc)
+    user_id = user["user_id"]
+
+    # ── Recent sessions (60 giorni per training load) ─────
+    # NB: usiamo $or per accettare sia completed_at tz-aware che tz-naive,
+    # perché il vecchio complete_workout salvava datetime.utcnow() (naive)
+    # mentre i nuovi import salvano UTC tz-aware.
+    start_60 = now - timedelta(days=60)
+    start_60_naive = start_60.replace(tzinfo=None)
+    recent = await db.workout_sessions.find(
+        {
+            "user_id": user_id,
+            "$or": [
+                {"completed_at": {"$gte": start_60}},
+                {"completed_at": {"$gte": start_60_naive}},
+            ],
+        },
+        {"_id": 0, "locations": 0, "splits": 0, "newly_awarded_badges": 0},
+    ).sort("completed_at", 1).to_list(500)
+
+    sessions_count = len(recent)
+    # Normalizza datetime per evitare errori tz-naive vs tz-aware nei calcoli successivi
+    for s in recent:
+        ca = s.get("completed_at")
+        if isinstance(ca, datetime) and ca.tzinfo is None:
+            s["completed_at"] = ca.replace(tzinfo=timezone.utc)
+    if sessions_count == 0:
+        return {
+            "has_data": False,
+            "sessions_count": 0,
+            "run_score": None,
+            "run_score_trend": [],
+            "weekly_km": 0,
+            "weekly_count": 0,
+            "weekly_delta_pct": 0,
+            "training_load": None,
+            "recovery": None,
+            "predictions": None,
+            "hr_zones": None,
+            "next_workout": None,
+            "last_session": None,
+            "last_update": now.isoformat(),
+        }
+
+    # ── Run Score: media pesata di volume/regolarità/intensità (0-100) ─
+    # Heuristica: 30% regolarità (giorni/settimana), 40% volume (km), 30% pace medio
+    last_7d = [s for s in recent if (now - s["completed_at"]).days < 7]
+    last_30d = [s for s in recent if (now - s["completed_at"]).days < 30]
+    days_with_workout = len({s["completed_at"].date() for s in last_7d})
+    weekly_km = sum((s.get("distance_km") or 0) for s in last_7d)
+    weekly_count = len(last_7d)
+
+    # week-1 (8-14 days ago) per delta
+    prev_7d = [s for s in recent if 7 <= (now - s["completed_at"]).days < 14]
+    prev_weekly_km = sum((s.get("distance_km") or 0) for s in prev_7d)
+    weekly_delta_pct = (
+        round(((weekly_km - prev_weekly_km) / prev_weekly_km) * 100, 1)
+        if prev_weekly_km > 0 else (100 if weekly_km > 0 else 0)
+    )
+
+    regularity_score = min(100, days_with_workout * 18)  # 5 giorni = 90
+    volume_score = min(100, (weekly_km / 50.0) * 100)    # 50km/wk = 100
+    paces = [s.get("avg_pace_min_per_km") for s in last_30d
+             if s.get("avg_pace_min_per_km") and (s.get("distance_km") or 0) >= 1]
+    avg_pace = (sum(paces) / len(paces)) if paces else None
+    # Pace target: 5:00/km = 100, 7:00/km = 50, 9:00/km = 0
+    pace_score = (
+        max(0, min(100, 100 - ((avg_pace - 5.0) * 25))) if avg_pace else 50
+    )
+    run_score = round(regularity_score * 0.3 + volume_score * 0.4 + pace_score * 0.3, 1)
+    # Map a lettera
+    if run_score >= 90:
+        letter = "A+"
+    elif run_score >= 82:
+        letter = "A"
+    elif run_score >= 75:
+        letter = "A-"
+    elif run_score >= 68:
+        letter = "B+"
+    elif run_score >= 60:
+        letter = "B"
+    elif run_score >= 50:
+        letter = "C+"
+    else:
+        letter = "C"
+
+    # Trend: ultimi 14 valori (uno per sessione)
+    trend = [round(min(100, (s.get("distance_km") or 0) * 3 + 60), 1) for s in last_30d[-14:]]
+
+    # ── Training Load: CTL/ATL/TSB su 8 settimane ─────────
+    # CTL = media ponderata distance/durata ultimi 42 giorni
+    # ATL = ultimi 7 giorni
+    # TSB = CTL - ATL
+    ctl_history, atl_history, tsb_history = [], [], []
+    for week_back in range(8, 0, -1):
+        wk_end = now - timedelta(days=(week_back - 1) * 7)
+        wk_start_atl = wk_end - timedelta(days=7)
+        wk_start_ctl = wk_end - timedelta(days=42)
+        atl_sessions = [s for s in recent if wk_start_atl <= s["completed_at"] <= wk_end]
+        ctl_sessions = [s for s in recent if wk_start_ctl <= s["completed_at"] <= wk_end]
+        atl = round(sum((s.get("distance_km") or 0) for s in atl_sessions) / 7 * 5, 1)
+        ctl = round(sum((s.get("distance_km") or 0) for s in ctl_sessions) / 42 * 5, 1)
+        ctl_history.append(ctl)
+        atl_history.append(atl)
+        tsb_history.append(round(ctl - atl, 1))
+    training_load = {
+        "ctl": ctl_history[-1],
+        "atl": atl_history[-1],
+        "tsb": tsb_history[-1],
+        "ctl_history": ctl_history,
+        "atl_history": atl_history,
+        "tsb_history": tsb_history,
+    }
+
+    # ── KPI gauges (0-100) ─────────────────────────────────
+    carico_pct = min(100, int(atl_history[-1] * 4))
+    fatica_pct = min(100, max(0, int((atl_history[-1] - ctl_history[-1] + 5) * 8)))
+    recupero_pct = max(0, 100 - fatica_pct)
+
+    # ── Predictions Riegel: T2 = T1 * (D2/D1)^1.06 ────────
+    predictions = None
+    if avg_pace:
+        # base 5K time
+        base_5k_sec = (avg_pace - 0.1) * 60 * 5  # leggermente più veloce della media
+        def riegel(d1, t1, d2):
+            return t1 * ((d2 / d1) ** 1.06)
+        def fmt(sec):
+            sec = int(sec)
+            h, r = divmod(sec, 3600)
+            m, s = divmod(r, 60)
+            return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+        predictions = {
+            "5k": fmt(base_5k_sec),
+            "10k": fmt(riegel(5, base_5k_sec, 10)),
+            "21k": fmt(riegel(5, base_5k_sec, 21.0975)),
+            "42k": fmt(riegel(5, base_5k_sec, 42.195)),
+        }
+
+    # ── HR Zones (solo se abbiamo HR data, altrimenti None) ─
+    hr_zones = None
+    sessions_with_hr = [s for s in recent if s.get("avg_hr_bpm")]
+    if sessions_with_hr:
+        # distribuzione approssimativa: usa avg_hr come proxy
+        zones = {"z1": 0, "z2": 0, "z3": 0, "z4": 0, "z5": 0}
+        total = 0
+        for s in sessions_with_hr:
+            hr = s.get("avg_hr_bpm") or 0
+            dur = s.get("duration_seconds") or 0
+            total += dur
+            if hr < 130:
+                zones["z1"] += dur
+            elif hr < 150:
+                zones["z2"] += dur
+            elif hr < 165:
+                zones["z3"] += dur
+            elif hr < 180:
+                zones["z4"] += dur
+            else:
+                zones["z5"] += dur
+        if total > 0:
+            hr_zones = {k: round(v / total * 100, 1) for k, v in zones.items()}
+
+    # ── Last session ──────────────────────────────────────
+    last_session_doc = recent[-1] if recent else None
+    last_session = None
+    if last_session_doc:
+        last_session = {
+            "session_id": last_session_doc.get("session_id"),
+            "title": last_session_doc.get("title"),
+            "distance_km": last_session_doc.get("distance_km"),
+            "duration_seconds": last_session_doc.get("duration_seconds"),
+            "avg_pace_min_per_km": last_session_doc.get("avg_pace_min_per_km"),
+            "completed_at": last_session_doc["completed_at"].isoformat() if last_session_doc.get("completed_at") else None,
+            "activity_type": last_session_doc.get("activity_type"),
+            "import_source": last_session_doc.get("import_source") or "phone",
+        }
+
+    # ── Next workout (dal piano attivo se esiste) ─────────
+    next_workout = None
+    active_plan = await db.training_plans.find_one(
+        {"user_id": user_id, "status": "active"},
+        {"_id": 0, "plan_id": 1, "title": 1, "workouts": 1, "current_workout_index": 1},
+    )
+    if active_plan and active_plan.get("workouts"):
+        idx = active_plan.get("current_workout_index", 0)
+        if 0 <= idx < len(active_plan["workouts"]):
+            wk = active_plan["workouts"][idx]
+            next_workout = {
+                "plan_id": active_plan["plan_id"],
+                "workout_id": wk.get("workout_id"),
+                "title": wk.get("title") or wk.get("name") or "Allenamento",
+                "description": wk.get("description") or wk.get("type") or "",
+                "target_distance_km": wk.get("distance_km"),
+            }
+
+    return {
+        "has_data": True,
+        "sessions_count": sessions_count,
+        "run_score": run_score,
+        "run_score_letter": letter,
+        "run_score_trend": trend,
+        "weekly_km": round(weekly_km, 1),
+        "weekly_count": weekly_count,
+        "weekly_delta_pct": weekly_delta_pct,
+        "kpi": {
+            "carico_pct": carico_pct,
+            "recupero_pct": recupero_pct,
+            "fatica_pct": fatica_pct,
+        },
+        "training_load": training_load,
+        "recovery": None,  # placeholder finché HRV/sonno non importati
+        "predictions": predictions,
+        "hr_zones": hr_zones,
+        "next_workout": next_workout,
+        "last_session": last_session,
+        "last_update": now.isoformat(),
+    }
+
+
+@api_router.get("/lab/run-score-history")
+async def get_run_score_history(days: int = 30, user: dict = Depends(get_current_user)):
+    """Restituisce lo storico del Run Score giorno per giorno."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+    sessions = await db.workout_sessions.find(
+        {"user_id": user["user_id"], "completed_at": {"$gte": cutoff}},
+        {"_id": 0, "completed_at": 1, "distance_km": 1, "duration_seconds": 1,
+         "avg_pace_min_per_km": 1, "avg_hr_bpm": 1}
+    ).sort("completed_at", 1).to_list(length=200)
+
+    if not sessions:
+        return {"points": [], "days": days}
+
+    points = []
+    for s in sessions:
+        dist = float(s.get("distance_km") or 0)
+        dur = float(s.get("duration_seconds") or 0)
+        pace = float(s.get("avg_pace_min_per_km") or 0)
+        if dist <= 0 or dur <= 0:
+            continue
+        dist_score = min(100, (dist / 15) * 100) * 0.4
+        pace_score = (max(0, 1 - (pace - 4) / 6) * 100) * 0.4 if pace > 0 else 30
+        dur_score = min(100, (dur / 3600) * 100) * 0.2
+        score = round(dist_score + pace_score + dur_score, 1)
+        points.append({
+            "date": s["completed_at"][:10],
+            "score": score
+        })
+
+    return {"points": points, "days": days}
+
+
+# ---------- Goals ----------
+
+def compute_goal_probability(goal: dict, avg_pace: float, avg_dist: float) -> int:
+    """Calcola probabilità 0-100 di raggiungere l'obiettivo."""
+    goal_type = goal.get("type")
+    target_date = goal.get("target_date", "")
+
+    try:
+        days_left = (datetime.fromisoformat(target_date) - datetime.utcnow()).days
+    except Exception:
+        days_left = 60
+
+    if days_left < 0:
+        return 0
+
+    if goal_type == "pace":
+        target_pace = float(goal.get("target_value") or 6.0)
+        if avg_pace <= 0:
+            return 30
+        diff = avg_pace - target_pace
+        if diff <= 0:
+            prob = 95
+        elif diff < 0.5:
+            prob = 80
+        elif diff < 1.0:
+            prob = 60
+        elif diff < 1.5:
+            prob = 40
+        else:
+            prob = 20
+        if days_left > 60:
+            prob = min(97, prob + 10)
+        elif days_left < 14:
+            prob = max(5, prob - 15)
+        return prob
+
+    elif goal_type == "distance":
+        target_dist = float(goal.get("target_value") or 10.0)
+        if avg_dist <= 0:
+            return 30
+        ratio = avg_dist / target_dist
+        if ratio >= 1:
+            prob = 93
+        elif ratio >= 0.8:
+            prob = 75
+        elif ratio >= 0.6:
+            prob = 55
+        elif ratio >= 0.4:
+            prob = 35
+        else:
+            prob = 18
+        if days_left > 60:
+            prob = min(97, prob + 8)
+        elif days_left < 14:
+            prob = max(5, prob - 10)
+        return prob
+
+    else:  # race
+        return max(10, min(90, 50 + (days_left // 5)))
+
+
+@api_router.get("/goals")
+async def get_goals(user: dict = Depends(get_current_user)):
+    """Restituisce gli obiettivi dell'utente con probabilità calcolata."""
+    goals = await db.goals.find(
+        {"user_id": user["user_id"]},
+        {"_id": 0}
+    ).sort("target_date", 1).to_list(length=20)
+
+    sessions = await db.workout_sessions.find(
+        {"user_id": user["user_id"], "activity_type": {"$in": ["run", None]},
+         "avg_pace_min_per_km": {"$gt": 0}},
+        {"_id": 0, "avg_pace_min_per_km": 1, "distance_km": 1}
+    ).sort("completed_at", -1).to_list(length=10)
+
+    paces = [float(s["avg_pace_min_per_km"]) for s in sessions if s.get("avg_pace_min_per_km")]
+    avg_pace = sum(paces) / len(paces) if paces else 0
+
+    dists = [float(s["distance_km"]) for s in sessions if s.get("distance_km")]
+    avg_dist = sum(dists) / len(dists) if dists else 0
+
+    for goal in goals:
+        goal["probability"] = compute_goal_probability(goal, avg_pace, avg_dist)
+
+    return goals
+
+
+@api_router.post("/goals")
+async def create_goal(body: dict, user: dict = Depends(get_current_user)):
+    """Crea un nuovo obiettivo."""
+    goal = {
+        "goal_id": str(uuid.uuid4()),
+        "user_id": user["user_id"],
+        "title": body.get("title", "Obiettivo"),
+        "type": body.get("type", "race"),
+        "target_value": body.get("target_value"),
+        "target_date": body.get("target_date", ""),
+        "created_at": datetime.utcnow().isoformat(),
+    }
+    await db.goals.insert_one(goal)
+    goal.pop("_id", None)
+    return goal
+
+
+@api_router.delete("/goals/{goal_id}")
+async def delete_goal(goal_id: str, user: dict = Depends(get_current_user)):
+    """Elimina un obiettivo."""
+    result = await db.goals.delete_one(
+        {"goal_id": goal_id, "user_id": user["user_id"]}
+    )
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Obiettivo non trovato.")
+    return {"ok": True}
 
 
 # ---------- Personal Bests (FREE — calcolati on-the-fly) ----------
@@ -3662,7 +4506,195 @@ async def set_nearby_visibility(data: NearbyVisibilityIn, user: dict = Depends(g
     return {"ok": True, "visible": bool(data.visible)}
 
 
+# ----------------- Eventi (community run events) -----------------
+
+def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    R = 6371
+    dlat = math.radians(lat2 - lat1)
+    dlng = math.radians(lng2 - lng1)
+    a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlng / 2) ** 2
+    return R * 2 * math.asin(math.sqrt(a))
+
+
+@api_router.get("/events")
+async def get_events(lat: float, lng: float, radius_km: float = 10, level: str = None, user: dict = Depends(get_current_user)):
+    """Restituisce eventi attivi nel raggio specificato, ordinati per data."""
+    now = datetime.now(timezone.utc).isoformat()
+    all_events = await db.events.find(
+        {"status": "active", "date": {"$gte": now}},
+        {"_id": 0},
+    ).sort("date", 1).to_list(length=200)
+
+    filtered = []
+    for ev in all_events:
+        ev_lat = ev["location"]["lat"]
+        ev_lng = ev["location"]["lng"]
+        dist = _haversine_km(lat, lng, ev_lat, ev_lng)
+        if dist <= radius_km:
+            if level and ev.get("level") != level:
+                continue
+            ev["distance_from_user_km"] = round(dist, 1)
+            ev["participant_count"] = len(ev.get("participants", []))
+            ev["is_participant"] = user["user_id"] in ev.get("participants", [])
+            filtered.append(ev)
+
+    return filtered[:50]
+
+
+@api_router.get("/events/my/organized")
+async def get_my_organized_events(user: dict = Depends(get_current_user)):
+    events = await db.events.find(
+        {"organizer_id": user["user_id"]},
+        {"_id": 0},
+    ).sort("date", -1).to_list(length=50)
+    for ev in events:
+        ev["participant_count"] = len(ev.get("participants", []))
+    return events
+
+
+@api_router.get("/events/my/joined")
+async def get_my_joined_events(user: dict = Depends(get_current_user)):
+    events = await db.events.find(
+        {"participants": user["user_id"], "organizer_id": {"$ne": user["user_id"]}},
+        {"_id": 0},
+    ).sort("date", -1).to_list(length=50)
+    for ev in events:
+        ev["participant_count"] = len(ev.get("participants", []))
+    return events
+
+
+@api_router.get("/events/{event_id}")
+async def get_event(event_id: str, user: dict = Depends(get_current_user)):
+    ev = await db.events.find_one({"event_id": event_id}, {"_id": 0})
+    if not ev:
+        raise HTTPException(status_code=404, detail="Evento non trovato")
+    ev["participant_count"] = len(ev.get("participants", []))
+    ev["is_participant"] = user["user_id"] in ev.get("participants", [])
+    ev["is_organizer"] = ev["organizer_id"] == user["user_id"]
+
+    participant_ids = ev.get("participants", [])
+    docs = await db.users.find(
+        {"user_id": {"$in": participant_ids}},
+        {"_id": 0, "user_id": 1, "name": 1, "avatar_base64": 1},
+    ).to_list(length=len(participant_ids)) if participant_ids else []
+    by_id = {d["user_id"]: d for d in docs}
+    ev["participants_detail"] = [
+        {
+            "user_id": pid,
+            "name": by_id.get(pid, {}).get("name") or "Runner",
+            "avatar_base64": by_id.get(pid, {}).get("avatar_base64"),
+        }
+        for pid in participant_ids
+    ]
+    return ev
+
+
+@api_router.post("/events")
+async def create_event(body: dict, user: dict = Depends(get_current_user)):
+    required = ["title", "date", "location", "distance_km", "level"]
+    for field in required:
+        if field not in body:
+            raise HTTPException(status_code=400, detail=f"Campo mancante: {field}")
+
+    event = {
+        "event_id": str(uuid.uuid4()),
+        "organizer_id": user["user_id"],
+        "organizer_name": user.get("name") or "Anonimo",
+        "organizer_avatar": user.get("avatar_base64", ""),
+        "title": body["title"],
+        "description": body.get("description", ""),
+        "date": body["date"],
+        "location": body["location"],
+        "distance_km": float(body["distance_km"]),
+        "level": body["level"],
+        "cover_image": body.get("cover_image"),
+        "participants": [user["user_id"]],
+        "chat": [],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "status": "active",
+    }
+    await db.events.insert_one(event)
+    event.pop("_id", None)
+    return event
+
+
+@api_router.post("/events/{event_id}/join")
+async def join_event(event_id: str, user: dict = Depends(get_current_user)):
+    ev = await db.events.find_one({"event_id": event_id})
+    if not ev:
+        raise HTTPException(status_code=404, detail="Evento non trovato")
+    if user["user_id"] in ev.get("participants", []):
+        raise HTTPException(status_code=400, detail="Sei già iscritto")
+    await db.events.update_one(
+        {"event_id": event_id},
+        {"$push": {"participants": user["user_id"]}},
+    )
+    return {"ok": True}
+
+
+@api_router.post("/events/{event_id}/leave")
+async def leave_event(event_id: str, user: dict = Depends(get_current_user)):
+    ev = await db.events.find_one({"event_id": event_id})
+    if not ev:
+        raise HTTPException(status_code=404, detail="Evento non trovato")
+    if ev["organizer_id"] == user["user_id"]:
+        raise HTTPException(status_code=400, detail="L'organizzatore non può abbandonare l'evento")
+    await db.events.update_one(
+        {"event_id": event_id},
+        {"$pull": {"participants": user["user_id"]}},
+    )
+    return {"ok": True}
+
+
+@api_router.post("/events/{event_id}/chat")
+async def send_chat_message(event_id: str, body: dict, user: dict = Depends(get_current_user)):
+    ev = await db.events.find_one({"event_id": event_id})
+    if not ev:
+        raise HTTPException(status_code=404, detail="Evento non trovato")
+    if user["user_id"] not in ev.get("participants", []):
+        raise HTTPException(status_code=403, detail="Devi essere iscritto per chattare")
+
+    message = (body.get("message") or "").strip()
+    if not message or len(message) > 500:
+        raise HTTPException(status_code=400, detail="Messaggio non valido")
+
+    chat_msg = {
+        "user_id": user["user_id"],
+        "username": user.get("name") or "Anonimo",
+        "avatar": user.get("avatar_base64", ""),
+        "message": message,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.events.update_one(
+        {"event_id": event_id},
+        {"$push": {"chat": chat_msg}},
+    )
+    return chat_msg
+
+
+@api_router.delete("/events/{event_id}")
+async def delete_event(event_id: str, user: dict = Depends(get_current_user)):
+    ev = await db.events.find_one({"event_id": event_id})
+    if not ev:
+        raise HTTPException(status_code=404, detail="Evento non trovato")
+    if ev["organizer_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Solo l'organizzatore può cancellare l'evento")
+    await db.events.update_one(
+        {"event_id": event_id},
+        {"$set": {"status": "cancelled"}},
+    )
+    return {"ok": True}
+
+
 app.include_router(api_router)
+
+# ── Modular routers (RunHub 1.6.2+) ──────────────────────────────────
+# These will gradually receive endpoints extracted from server.py for scaling.
+from routes.weather import build_weather_router
+
+weather_router = build_weather_router(get_current_user, db=db)
+app.include_router(weather_router, prefix="/api")
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -3670,6 +4702,36 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.on_event("startup")
+async def startup_migrations():
+    """One-shot migrations on backend boot (RunHub 1.6.2)."""
+    try:
+        # Migration: locations.lon → locations.lng (file import bug fix)
+        sessions_to_fix = await db.workout_sessions.find(
+            {"locations.lon": {"$exists": True}},
+            {"session_id": 1, "locations": 1},
+        ).to_list(length=5000)
+        if sessions_to_fix:
+            fixed = 0
+            for s in sessions_to_fix:
+                new_locs = []
+                for loc in (s.get("locations") or []):
+                    if "lon" in loc and "lng" not in loc:
+                        new_locs.append({"lat": loc.get("lat"), "lng": loc.get("lon")})
+                    else:
+                        new_locs.append(loc)
+                await db.workout_sessions.update_one(
+                    {"session_id": s["session_id"]},
+                    {"$set": {"locations": new_locs}},
+                )
+                fixed += 1
+            logger.info(f"[migration] Fixed lon→lng in {fixed} sessions")
+        else:
+            logger.info("[migration] No sessions with lon field — DB clean")
+    except Exception as e:
+        logger.warning(f"[migration] startup migration error (non-fatal): {e}")
+
 
 @app.on_event("shutdown")
 async def shutdown():

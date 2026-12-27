@@ -12,13 +12,50 @@ import {
 } from 'lucide-react-native';
 import { useAuth } from '../../src/auth';
 import { api } from '../../src/api';
-import { colors, spacing, radius, fonts } from '../../src/theme';
+import { tokens, FontProvider } from '../../src/design-system';
+import { colors as oldColors } from '../../src/theme';
 import { showPrivacyOptionsForm } from '../../src/ConsentManager';
 import { isAdMobAvailable } from '../../src/adMobConfig';
 import { chooseAndUploadAvatar } from '../../src/avatar';
 import { useT, SUPPORTED_LOCALES, SupportedLocale } from '../../src/i18n';
 
+// ── Scientific Light shim (mappa al design-system 1.6) ──
+const colors = {
+  primary: tokens.brand.primary,
+  primaryMuted: tokens.brand.subtle,
+  background: tokens.neutral.background,
+  surface: tokens.neutral.card,
+  surfaceSecondary: tokens.neutral.surfaceSoft,
+  textPrimary: tokens.text.primary,
+  textSecondary: tokens.text.secondary,
+  textMuted: tokens.text.muted,
+  border: tokens.neutral.border,
+  danger: tokens.semantic.danger,
+};
+const spacing = {
+  ...tokens.spacing,
+};
+const radius = {
+  ...tokens.radius,
+  lg: tokens.radius.card,
+  xxl: tokens.radius.modal,
+};
+const fonts = {
+  heading: tokens.fontFamily.sansBold,
+  headingBold: tokens.fontFamily.sansBold,
+  bold: tokens.fontFamily.sansBold,
+  medium: tokens.fontFamily.sansMedium,
+};
+
 export default function Profile() {
+  return (
+    <FontProvider>
+      <ProfileInner />
+    </FontProvider>
+  );
+}
+
+function ProfileInner() {
   const { user, logout, refresh } = useAuth();
   const router = useRouter();
   const { t, locale, setLocale } = useT();
@@ -112,9 +149,9 @@ export default function Profile() {
           {/* Camera badge overlay */}
           <View style={styles.avatarCameraBadge}>
             {avatarBusy ? (
-              <ActivityIndicator size="small" color="#fff" />
+              <ActivityIndicator size="small" color={oldColors.white} />
             ) : (
-              <Camera size={14} color="#fff" strokeWidth={2.4} />
+              <Camera size={14} color={oldColors.white} strokeWidth={2.4} />
             )}
           </View>
         </TouchableOpacity>
@@ -123,7 +160,7 @@ export default function Profile() {
 
         <View style={styles.badgeRow}>
           <View style={[styles.badge, { backgroundColor: tierColor(tier) }]}>
-            <Star size={11} color="#fff" fill="#fff" />
+            <Star size={11} color={oldColors.white} fill={oldColors.white} />
             <Text style={styles.badgeText}>{tierLabel(tier)}</Text>
           </View>
           <View style={[styles.badge, styles.badgeNeutral]}>
@@ -140,13 +177,13 @@ export default function Profile() {
             activeOpacity={0.9}
           >
             <View style={styles.premiumIcon}>
-              <Sparkles size={20} color="#fff" strokeWidth={2.4} />
+              <Sparkles size={20} color={oldColors.white} strokeWidth={2.4} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.premiumLabel}>{t('profile.premium_card_label')}</Text>
               <Text style={styles.premiumTitle}>{t('profile.premium_card_title')}</Text>
             </View>
-            <ChevronRight size={22} color="#fff" strokeWidth={2.4} />
+            <ChevronRight size={22} color={oldColors.white} strokeWidth={2.4} />
           </TouchableOpacity>
         ) : null}
 
@@ -272,7 +309,7 @@ export default function Profile() {
               onValueChange={onToggleNearby}
               disabled={togglingNearby}
               trackColor={{ false: colors.border, true: colors.primary }}
-              thumbColor="#fff"
+              thumbColor={oldColors.white}
               ios_backgroundColor={colors.border}
             />
           </View>
@@ -302,7 +339,7 @@ export default function Profile() {
                 activeOpacity={0.85}
               >
                 <View style={[styles.rowIcon, { backgroundColor: colors.primary }]}>
-                  <ShieldCheck size={18} color="#fff" strokeWidth={2.4} />
+                  <ShieldCheck size={18} color={oldColors.white} strokeWidth={2.4} />
                 </View>
                 <Text style={[styles.rowText, { color: colors.primary }]}>{t('profile.admin_panel')}</Text>
                 <ChevronRight size={18} color={colors.primary} strokeWidth={2.4} />
@@ -454,10 +491,10 @@ function Row({
 
 // ─────────────────────────────────────────────────────────────
 function tierColor(t: string) {
-  if (t === 'elite') return '#F59E0B';
+  if (t === 'elite') return oldColors.gold;
   if (t === 'performance') return colors.primary;
-  if (t === 'starter') return '#22C55E';
-  return '#6B7280';
+  if (t === 'starter') return oldColors.success;
+  return oldColors.textMuted;
 }
 function tierLabel(t: string) {
   if (t === 'elite') return 'ELITE';
@@ -478,22 +515,14 @@ const styles = StyleSheet.create({
   avatar: {
     width: 96, height: 96, borderRadius: 48, backgroundColor: colors.primary,
     justifyContent: 'center', alignItems: 'center',
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.45,
-    shadowRadius: 18,
-    elevation: 8,
+    ...tokens.shadow.md,
   },
   avatarImg: {
     width: 96, height: 96, borderRadius: 48,
     borderWidth: 3,
-    borderColor: colors.primary,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.45,
-    shadowRadius: 18,
-    elevation: 8,
+    borderColor: oldColors.white,
     backgroundColor: colors.surface,
+    ...tokens.shadow.md,
   },
   avatarCameraBadge: {
     position: 'absolute',
@@ -504,10 +533,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 3,
-    borderColor: colors.background,
+    borderColor: oldColors.white,
   },
   avatarText: {
-    color: '#fff',
+    color: oldColors.white,
     fontSize: 38,
     fontFamily: fonts.heading,
   },
@@ -542,7 +571,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
   },
   badgeText: {
-    color: '#fff',
+    color: oldColors.white,
     fontSize: 10,
     fontFamily: fonts.headingBold,
     letterSpacing: 1,
@@ -568,26 +597,22 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     borderRadius: radius.lg,
     marginTop: spacing.lg,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.45,
-    shadowRadius: 16,
-    elevation: 6,
+    ...tokens.shadow.md,
   },
   premiumIcon: {
     width: 40, height: 40, borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.18)',
+    backgroundColor: oldColors.onDarkSubtle,
     alignItems: 'center', justifyContent: 'center',
   },
   premiumLabel: {
-    color: '#fff',
+    color: oldColors.white,
     fontSize: 10,
     fontFamily: fonts.headingBold,
     letterSpacing: 1.5,
     opacity: 0.9,
   },
   premiumTitle: {
-    color: '#fff',
+    color: oldColors.white,
     fontSize: 14,
     fontFamily: fonts.bold,
     marginTop: 4,
@@ -681,7 +706,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: 'rgba(239,68,68,0.35)',
+    borderColor: oldColors.dangerBorder,
   },
   logoutText: {
     color: colors.danger,
@@ -693,16 +718,16 @@ const styles = StyleSheet.create({
   // Referral card (gradient-like highlight)
   referralCard: {
     flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
-    backgroundColor: 'rgba(255,107,31,0.10)',
+    backgroundColor: oldColors.primaryMuted,
     borderRadius: radius.lg,
     paddingVertical: spacing.md, paddingHorizontal: spacing.md,
     borderWidth: 1,
-    borderColor: 'rgba(255,107,31,0.35)',
+    borderColor: oldColors.primaryBorder,
     marginBottom: spacing.xs,
   },
   referralIconWrap: {
     width: 38, height: 38, borderRadius: 19,
-    backgroundColor: 'rgba(255,107,31,0.18)',
+    backgroundColor: oldColors.primaryTint,
     alignItems: 'center', justifyContent: 'center',
   },
   referralTitle: {
@@ -719,7 +744,7 @@ const styles = StyleSheet.create({
 
   // Language picker modal
   langBackdrop: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.7)',
+    flex: 1, backgroundColor: oldColors.overlayStrong,
     alignItems: 'center', justifyContent: 'center',
     paddingHorizontal: spacing.lg,
   },
@@ -745,9 +770,9 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   langRowActive: {
-    backgroundColor: 'rgba(255,107,31,0.12)',
+    backgroundColor: oldColors.primaryMuted,
     borderWidth: 1,
-    borderColor: 'rgba(255,107,31,0.35)',
+    borderColor: oldColors.primaryBorder,
   },
   langFlag: { fontSize: 22 },
   langLabel: {
@@ -762,7 +787,7 @@ const styles = StyleSheet.create({
   // Modal goals
   modalBg: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.7)',
+    backgroundColor: oldColors.overlayStrong,
     justifyContent: 'flex-end',
   },
   modalCard: {
@@ -828,7 +853,7 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
   },
   saveText: {
-    color: '#fff',
+    color: oldColors.white,
     fontFamily: fonts.headingBold,
     fontSize: 12,
     letterSpacing: 1,

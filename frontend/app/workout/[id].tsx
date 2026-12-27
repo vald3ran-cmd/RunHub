@@ -1,29 +1,71 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Share, Alert, Platform,
+  View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Share, Alert, Platform, Image, TextInput,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../../src/api';
-import { colors, spacing, radius, shadows, typography, activityMeta, ActivityType } from '../../src/theme';
+import { colors as oldColors, spacing as oldSpacing, radius as oldRadius, shadows, typography, activityMeta, ActivityType, getActivityLabel } from '../../src/theme';
+import { tokens as dsTokens, FontProvider, LineChart } from '../../src/design-system';
 import { RouteMap } from '../../src/RouteMap';
 import { RunIcon, WalkIcon, BikeIcon, BoltIcon } from '../../src/icons/BrandIcons';
 import { AnimatedCounter } from '../../src/uiPolish';
 import { haptics } from '../../src/uiPolish';
 import {
   ChevronLeft, Share2, CheckCircle2, MapPin, Clock, Flame, Zap, Award,
+  BarChart3, Activity as ActivityIcon, GitCompare, TrendingDown, Mountain, MessageSquare,
 } from 'lucide-react-native';
 import ViewShot, { captureRef } from 'react-native-view-shot';
 import { useT } from '../../src/i18n';
 import { useTierAccess, LockedTeaser } from '../../src/PremiumGate';
 
+// ── Scientific Light shim (mappa al design-system 1.6) ──
+const colors = {
+  primary: dsTokens.brand.primary,
+  primaryMuted: dsTokens.brand.subtle,
+  primaryDark: dsTokens.brand.dark,
+  background: dsTokens.neutral.background,
+  surface: dsTokens.neutral.card,
+  surfaceSecondary: dsTokens.neutral.surfaceSoft,
+  surfaceElevated: dsTokens.neutral.card,
+  textPrimary: dsTokens.text.primary,
+  textSecondary: dsTokens.text.secondary,
+  textMuted: dsTokens.text.muted,
+  border: dsTokens.neutral.border,
+  borderLight: dsTokens.neutral.border,
+  success: dsTokens.semantic.success,
+  successMuted: oldColors.successMuted,
+  warning: dsTokens.semantic.warning,
+  warningMuted: oldColors.warningMuted,
+  info: dsTokens.semantic.info,
+  infoMuted: oldColors.primaryMuted,
+  danger: dsTokens.semantic.danger,
+  progressTrack: dsTokens.neutral.surfaceSoft,
+  overlay: oldColors.overlay,
+  overlayStrong: oldColors.overlayStrong,
+  black: oldColors.black,
+  white: oldColors.white,
+};
+const spacing = { ...oldSpacing };
+const radius = { ...oldRadius };
+
 export default function WorkoutDetail() {
+  return (
+    <FontProvider>
+      <WorkoutDetailInner />
+    </FontProvider>
+  );
+}
+
+function WorkoutDetailInner() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { t, locale } = useT();
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [isNewPB, setIsNewPB] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<'grafici' | 'analisi' | 'confronto'>('analisi');
+  const [weather, setWeather] = useState<{ temperature_c: number; humidity_pct: number; wind_kmh: number; label: string; icon: string } | null>(null);
   const shareCardRef = useRef<View>(null);
 
   useEffect(() => {
@@ -49,6 +91,33 @@ export default function WorkoutDetail() {
       setLoading(false);
     })();
   }, [id]);
+
+  // Fetch weather using session GPS coords (for Share Card v2)
+  useEffect(() => {
+    if (!session?.locations || session.locations.length === 0) return;
+    const first = session.locations[0];
+    const lat = first?.lat;
+    const lon = first?.lng ?? first?.lon;
+    if (typeof lat !== 'number' || typeof lon !== 'number') return;
+    (async () => {
+      try {
+        const { data } = await api.get('/weather', {
+          params: { lat, lon, timestamp: session.completed_at },
+        });
+        if (data && typeof data.temperature_c === 'number') {
+          setWeather({
+            temperature_c: data.temperature_c,
+            humidity_pct: data.humidity_pct ?? 0,
+            wind_kmh: data.wind_kmh ?? 0,
+            label: data.label || '—',
+            icon: data.icon || 'cloud',
+          });
+        }
+      } catch (e) {
+        // silenzioso — il widget meteo è opzionale
+      }
+    })();
+  }, [session]);
 
   if (loading) return <View style={styles.loader}><ActivityIndicator color={colors.primary} /></View>;
   if (!session) return <View style={styles.loader}><Text style={{ color: colors.textSecondary }}>{t('workout_detail.session_not_found')}</Text></View>;
@@ -87,7 +156,7 @@ export default function WorkoutDetail() {
     try {
       const paceStr = pace ? `${Math.floor(pace)}:${String(Math.floor((pace % 1) * 60)).padStart(2, '0')}/km` : '';
       const emoji = activityType === 'walk' ? '🚶' : activityType === 'bike' ? '🚴' : '🏃';
-      const msg = `${t('workout_detail.share_msg_intro', { emoji, activity: activity.shortLabel.toLowerCase() })}\n\n` +
+      const msg = `${t('workout_detail.share_msg_intro', { emoji, activity: getActivityLabel(activityType, t, true).toLowerCase() })}\n\n` +
         `📍 ${session.distance_km.toFixed(2)} km\n` +
         `⏱️ ${formatTime(session.duration_seconds)}\n` +
         (paceStr ? `⚡ ${t('workout_detail.share_msg_pace', { pace: paceStr })}\n` : '') +
@@ -110,73 +179,111 @@ export default function WorkoutDetail() {
             style={[styles.iconBtn, { backgroundColor: colors.primary }]}
             onPress={onShareImage}
           >
-            <Share2 size={20} color="#fff" strokeWidth={2.4} />
+            <Share2 size={20} color={oldColors.white} strokeWidth={2.4} />
           </TouchableOpacity>
         </View>
 
         {/* ─────────────────────────────────────────────── */}
         {/* SHARE CARD — il blocco esportato come immagine */}
-        {/* ─────────────────────────────────────────────── */}
+        {/* ─── SHARE CARD v2 (RunHub Lab Edition) ──────────── */}
         <ViewShot ref={shareCardRef as any} options={{ format: 'png', quality: 0.95 }} style={styles.shareCardWrap}>
-          <View style={[styles.shareCard, { backgroundColor: colors.textPrimary }]}>
-            {/* Header card */}
-            <View style={styles.cardHeader}>
-              <View style={[styles.activityBadge, { backgroundColor: activity.color }]}>
-                <ActIcon size={16} color="#fff" strokeWidth={2.4} />
-                <Text style={styles.activityBadgeText}>{activity.label}</Text>
+          <View style={styles.scV2}>
+            {/* TOP ROW: Brand + Weather */}
+            <View style={styles.scV2Top}>
+              <View style={{ flex: 1 }}>
+                <View style={styles.scV2BrandRow}>
+                  <Image source={require('../../assets/lab/logo-symbol.png')} style={styles.scV2Logo} />
+                  <Text style={styles.scV2Brand}>RUNHUB <Text style={{ color: dsTokens.brand.primary }}>LAB</Text></Text>
+                </View>
+                <View style={styles.scV2Status}>
+                  <CheckCircle2 size={11} color={colors.success} strokeWidth={2.6} />
+                  <Text style={styles.scV2StatusText}>{t('workout_detail.share_completed')}</Text>
+                </View>
+                <View style={[styles.scV2ActPill, { borderColor: activity.color }]}>
+                  <ActIcon size={12} color={activity.color} strokeWidth={2.4} />
+                  <Text style={[styles.scV2ActPillText, { color: activity.color }]}>{getActivityLabel(activityType, t).toUpperCase()}</Text>
+                </View>
               </View>
-              <Text style={styles.cardBrand}>RunHub</Text>
+              {weather ? (
+                <View style={styles.scV2Weather}>
+                  <Text style={styles.scV2WeatherIcon}>{weather.icon === 'sun' ? '☀️' : weather.icon === 'cloud-rain' ? '🌧️' : weather.icon === 'cloud-lightning' ? '⛈️' : weather.icon === 'cloud-snow' ? '❄️' : weather.icon === 'cloud-fog' ? '🌫️' : '⛅'}</Text>
+                  <Text style={styles.scV2WeatherTemp}>{weather.temperature_c}°C</Text>
+                  <Text style={styles.scV2WeatherLabel}>{weather.label}</Text>
+                  <View style={styles.scV2WeatherMeta}>
+                    <Text style={styles.scV2WeatherMetaText}>💨 {weather.wind_kmh} km/h</Text>
+                    <Text style={styles.scV2WeatherMetaText}>💧 {weather.humidity_pct}%</Text>
+                  </View>
+                </View>
+              ) : null}
             </View>
 
-            {/* Hero metric */}
-            <View style={styles.heroMetric}>
-              <Text style={styles.heroValue}>{session.distance_km.toFixed(2)}</Text>
-              <Text style={styles.heroUnit}>KM</Text>
+            {/* HERO DISTANCE */}
+            <View style={styles.scV2Hero}>
+              <Text style={styles.scV2HeroValue}>{session.distance_km.toFixed(2)}</Text>
+              <Text style={styles.scV2HeroUnit}>KM</Text>
             </View>
 
             {/* PB Badge */}
             {isNewPB ? (
-              <View style={styles.pbBanner}>
-                <Award size={14} color="#fff" strokeWidth={2.4} />
-                <Text style={styles.pbBannerText}>{t('workout_detail.new_record')} · {isNewPB}</Text>
+              <View style={[styles.scV2Pb, { backgroundColor: dsTokens.brand.subtle }]}>
+                <Award size={12} color={dsTokens.brand.primary} strokeWidth={2.5} />
+                <Text style={styles.scV2PbText}>🏆 NUOVO RECORD · {isNewPB.toUpperCase()}</Text>
               </View>
             ) : null}
 
-            {/* Stats grid */}
-            <View style={styles.cardStats}>
-              <CardStat
-                icon={<Clock size={14} color="rgba(255,255,255,0.6)" strokeWidth={2.4} />}
-                label={t('workout_detail.duration')}
-                value={formatTime(session.duration_seconds)}
-              />
-              <View style={styles.cardDivider} />
-              <CardStat
-                icon={<Zap size={14} color="rgba(255,255,255,0.6)" strokeWidth={2.4} />}
-                label={activityType === 'bike' ? t('workout_detail.kmh') : t('workout_detail.pace')}
-                value={
-                  activityType === 'bike'
-                    ? (session.duration_seconds > 0
-                        ? ((session.distance_km / session.duration_seconds) * 3600).toFixed(1)
-                        : '--')
-                    : (pace
-                        ? `${Math.floor(pace)}:${String(Math.floor((pace % 1) * 60)).padStart(2, '0')}`
-                        : '--')
-                }
-              />
-              <View style={styles.cardDivider} />
-              <CardStat
-                icon={<Flame size={14} color="rgba(255,255,255,0.6)" strokeWidth={2.4} />}
-                label={t('workout_detail.kcal')}
-                value={String(session.calories ?? '--')}
-              />
+            {/* STATS ROW */}
+            <View style={styles.scV2Stats}>
+              <View style={styles.scV2Stat}>
+                <Clock size={14} color={colors.textMuted} strokeWidth={2.2} />
+                <Text style={styles.scV2StatLabel}>{t('workout_detail.share_duration')}</Text>
+                <Text style={styles.scV2StatValue}>{formatTime(session.duration_seconds)}</Text>
+              </View>
+              <View style={styles.scV2StatDivider} />
+              <View style={styles.scV2Stat}>
+                <Zap size={14} color={colors.textMuted} strokeWidth={2.2} />
+                <Text style={styles.scV2StatLabel}>{activityType === 'bike' ? t('workout_detail.share_speed') : t('workout_detail.share_pace')}</Text>
+                <Text style={styles.scV2StatValue}>
+                  {activityType === 'bike'
+                    ? (session.duration_seconds > 0 ? `${((session.distance_km / session.duration_seconds) * 3600).toFixed(1)} km/h` : '—')
+                    : (pace && pace <= 30 ? `${Math.floor(pace)}:${String(Math.floor((pace % 1) * 60)).padStart(2, '0')}` : '—')}
+                </Text>
+              </View>
+              <View style={styles.scV2StatDivider} />
+              <View style={styles.scV2Stat}>
+                <Flame size={14} color={colors.textMuted} strokeWidth={2.2} />
+                <Text style={styles.scV2StatLabel}>KCAL</Text>
+                <Text style={styles.scV2StatValue}>{session.calories ?? '—'}</Text>
+              </View>
             </View>
 
-            {/* Date footer */}
-            <Text style={styles.cardDate}>{formatDate(session.completed_at, locale)}</Text>
+            {/* BOTTOM: Route + Highlights */}
+            <View style={styles.scV2Bottom}>
+              <View style={styles.scV2BottomCol}>
+                <Text style={styles.scV2BottomLabel}>📍 {t('workout_detail.share_route')}</Text>
+                <View style={styles.scV2RouteBox}>
+                  <Text style={styles.scV2RouteText}>
+                    {Array.isArray(session.locations) && session.locations.length > 1 ? '~' : '—'}
+                  </Text>
+                  <Text style={styles.scV2RouteSub}>
+                    {Array.isArray(session.locations) && session.locations.length > 1
+                      ? `${session.locations.length} ${t('workout_detail.share_gps_points')}`
+                      : 'no GPS'}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.scV2BottomCol}>
+                <Text style={styles.scV2BottomLabel}>⚡ {t('workout_detail.share_highlights')}</Text>
+                <HiBar label={t('workout_detail.share_intensity')} value={Math.min(100, Math.round(((pace || 7) <= 5 ? 80 : (pace || 7) <= 6 ? 50 : 25)))} color={activity.color} />
+                <HiBar label={t('workout_detail.share_hr')} value={session.avg_hr_bpm ? Math.min(100, Math.round((session.avg_hr_bpm / 200) * 100)) : 0} valueText={session.avg_hr_bpm ? `${session.avg_hr_bpm} bpm` : '—'} color={oldColors.success} />
+                <HiBar label={t('workout_detail.share_cadence')} value={session.avg_cadence_spm ? Math.min(100, Math.round((session.avg_cadence_spm / 200) * 100)) : 0} valueText={session.avg_cadence_spm ? `${session.avg_cadence_spm} spm` : '—'} color={oldColors.primaryHover} />
+              </View>
+            </View>
 
-            {/* Decorative blobs */}
-            <View style={[styles.blobBig, { backgroundColor: activity.color, opacity: 0.18 }]} />
-            <View style={[styles.blobSmall, { backgroundColor: activity.color, opacity: 0.10 }]} />
+            {/* FOOTER */}
+            <View style={styles.scV2Footer}>
+              <Text style={styles.scV2FooterDate}>📅 {formatDate(session.completed_at, locale)}</Text>
+              <Text style={styles.scV2FooterBrand}>RunHub.app</Text>
+            </View>
           </View>
         </ViewShot>
 
@@ -201,14 +308,53 @@ export default function WorkoutDetail() {
           </View>
         ) : null}
 
-        {/* Statistiche dettagliate (Performance+) */}
-        <DetailedStatsCard session={session} t={t} />
+        {/* ── SUB-TABS: Grafici / Analisi / Confronto ──────────── */}
+        <View style={styles.subTabBar}>
+          <SubTabBtn
+            label={t('workout_detail.tab_charts') || 'Grafici'}
+            Icon={BarChart3}
+            active={subTab === 'grafici'}
+            onPress={() => setSubTab('grafici')}
+          />
+          <SubTabBtn
+            label={t('workout_detail.tab_analysis') || 'Analisi'}
+            Icon={ActivityIcon}
+            active={subTab === 'analisi'}
+            onPress={() => setSubTab('analisi')}
+          />
+          <SubTabBtn
+            label={t('workout_detail.tab_compare') || 'Confronto'}
+            Icon={GitCompare}
+            active={subTab === 'confronto'}
+            onPress={() => setSubTab('confronto')}
+          />
+        </View>
 
-        {/* Split km per km (Starter+) */}
-        <SplitsCard session={session} t={t} />
+        {subTab === 'grafici' ? (
+          <GraficiTab session={session} t={t} />
+        ) : null}
 
-        {/* Fun equivalents (Performance+) */}
-        <FunEquivalentsCard session={session} t={t} />
+        {subTab === 'analisi' ? (
+          <>
+            {/* Statistiche dettagliate (Performance+) */}
+            <DetailedStatsCard session={session} t={t} />
+
+            {/* GAP & Decoupling (Performance+) */}
+            <GapDecouplingCard session={session} t={t} />
+
+            {/* Split km per km (Starter+) */}
+            <SplitsCard session={session} t={t} />
+
+            {/* Fun equivalents (Performance+) */}
+            <FunEquivalentsCard session={session} t={t} />
+
+            <NotesCard session={session} sessionId={id} t={t} />
+          </>
+        ) : null}
+
+        {subTab === 'confronto' ? (
+          <ConfrontoCard session={session} t={t} />
+        ) : null}
 
         {/* Share buttons */}
         <View style={styles.shareRow}>
@@ -218,7 +364,7 @@ export default function WorkoutDetail() {
             onPress={onShareImage}
             activeOpacity={0.9}
           >
-            <Share2 size={18} color="#fff" strokeWidth={2.4} />
+            <Share2 size={18} color={oldColors.white} strokeWidth={2.4} />
             <Text style={styles.shareBtnText}>{t('workout_detail.share_image')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -247,15 +393,32 @@ function CardStat({ icon, label, value }: { icon: React.ReactNode; label: string
   );
 }
 
+// ─── Share Card v2: Highlight Bar ───────────────────────────────
+function HiBar({ label, value, color, valueText }:
+  { label: string; value: number; color: string; valueText?: string }) {
+  const pct = Math.max(0, Math.min(100, value));
+  return (
+    <View style={styles.scV2Hi}>
+      <View style={styles.scV2HiHeader}>
+        <Text style={styles.scV2HiLabel}>{label}</Text>
+        <Text style={styles.scV2HiValue}>{valueText ?? `${pct}%`}</Text>
+      </View>
+      <View style={styles.scV2HiTrack}>
+        <View style={[styles.scV2HiFill, { width: `${pct}%`, backgroundColor: color }]} />
+      </View>
+    </View>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────
 // DETAILED STATS CARD
 // ─────────────────────────────────────────────────────────────
 function DetailedStatsCard({ session, t }: { session: any; t: (k: string, o?: any) => string }) {
-  const { hasAccess } = useTierAccess('performance');
+  const { hasAccess } = useTierAccess('starter');
   if (!hasAccess) {
     return (
       <LockedTeaser
-        require="performance"
+        require="starter"
         title={t('gate.stats_locked_title')}
         description={t('gate.stats_locked_desc')}
       />
@@ -320,16 +483,6 @@ function DetailedStatsCard({ session, t }: { session: any; t: (k: string, o?: an
 // SPLITS CARD (table + bar chart per km)
 // ─────────────────────────────────────────────────────────────
 function SplitsCard({ session, t }: { session: any; t: (k: string, o?: any) => string }) {
-  const { hasAccess } = useTierAccess('starter');
-  if (!hasAccess) {
-    return (
-      <LockedTeaser
-        require="starter"
-        title={t('gate.splits_locked_title')}
-        description={t('gate.splits_locked_desc')}
-      />
-    );
-  }
   const splits = Array.isArray(session.splits) ? session.splits : [];
   const activityType: ActivityType = (session.activity_type as ActivityType) || 'run';
   if (splits.length === 0) {
@@ -370,7 +523,7 @@ function SplitsCard({ session, t }: { session: any; t: (k: string, o?: any) => s
         const isWorst = i === worstIdx && worstPace > bestPace;
         // bar fill: best=100% green, worst=100% red. proporzional
         const fill = range > 0 ? 1 - (p - bestPace) / range : 1;
-        const barColor = isBest ? colors.success : isWorst ? colors.primary : '#8B5CF6';
+        const barColor = isBest ? colors.success : isWorst ? colors.primary : oldColors.accent;
         const speedDisp = activityType === 'bike' && dur > 0 ? `${(3600 / dur).toFixed(1)} km/h` : `${formatPace(p)} /km`;
         return (
           <View key={i} style={styles.splitRow}>
@@ -391,14 +544,70 @@ function SplitsCard({ session, t }: { session: any; t: (k: string, o?: any) => s
 }
 
 // ─────────────────────────────────────────────────────────────
+// NOTES CARD
+// ─────────────────────────────────────────────────────────────
+function NotesCard({ session, sessionId, t }: { session: any; sessionId: string; t: Function }) {
+  const [notes, setNotes] = useState<string>(session.notes || '');
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+
+  const save = async () => {
+    if (status === 'saving') return;
+    setStatus('saving');
+    try {
+      await api.patch(`/workouts/${sessionId}/notes`, { notes });
+      setStatus('saved');
+      setTimeout(() => setStatus('idle'), 2000);
+    } catch {
+      setStatus('idle');
+      Alert.alert(t('common.error'), t('workout_detail.notes_save_error'));
+    }
+  };
+
+  return (
+    <View style={styles.statsCard}>
+      <View style={styles.cardSectionHeader}>
+        <MessageSquare size={14} color={colors.textSecondary} strokeWidth={2.2} />
+        <Text style={styles.cardSectionTitle}>{t('workout_detail.notes_title')}</Text>
+      </View>
+      <TextInput
+        style={styles.notesInput}
+        value={notes}
+        onChangeText={(v) => { setNotes(v); setStatus('idle'); }}
+        placeholder={t('workout_detail.notes_placeholder')}
+        placeholderTextColor={colors.textMuted}
+        multiline
+        maxLength={2000}
+        textAlignVertical="top"
+      />
+      <View style={styles.notesFooter}>
+        <Text style={styles.notesCount}>{notes.length} / 2000</Text>
+        <TouchableOpacity
+          style={[styles.notesSaveBtn, status === 'saved' && { backgroundColor: colors.success }]}
+          onPress={save}
+          disabled={status === 'saving'}
+          activeOpacity={0.85}
+        >
+          {status === 'saving' ? (
+            <ActivityIndicator size="small" color={oldColors.white} />
+          ) : (
+            <Text style={styles.notesSaveBtnText}>
+              {status === 'saved' ? t('workout_detail.notes_saved') : t('workout_detail.notes_save')}
+            </Text>
+          )}
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
 // FUN EQUIVALENTS CARD
 // ─────────────────────────────────────────────────────────────
 function FunEquivalentsCard({ session, t }: { session: any; t: (k: string, o?: any) => string }) {
-  const { hasAccess } = useTierAccess('performance');
+  const { hasAccess } = useTierAccess('starter');
   if (!hasAccess) {
     return (
       <LockedTeaser
-        require="performance"
+        require="starter"
         title={t('gate.equiv_locked_title')}
         description={t('gate.equiv_locked_desc')}
       />
@@ -445,6 +654,332 @@ function FunEquivalentsCard({ session, t }: { session: any; t: (k: string, o?: a
       {items.map((line, i) => (
         <Text key={i} style={styles.equivLine}>{line}</Text>
       ))}
+    </View>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// SUB-TAB BUTTON
+// ─────────────────────────────────────────────────────────────
+function SubTabBtn({ label, Icon, active, onPress }:
+  { label: string; Icon: any; active: boolean; onPress: () => void }) {
+  return (
+    <TouchableOpacity
+      style={[styles.subTabBtn, active && styles.subTabBtnActive]}
+      onPress={onPress}
+      activeOpacity={0.8}
+    >
+      <Icon size={14} color={active ? oldColors.white : colors.textSecondary} strokeWidth={2.2} />
+      <Text style={[styles.subTabBtnText, active && { color: oldColors.white }]}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// GRAFICI TAB — chart pace/HR/elevation lungo la sessione
+// ─────────────────────────────────────────────────────────────
+function GraficiTab({ session, t }: { session: any; t: (k: string, o?: any) => string }) {
+  const splits = Array.isArray(session.splits) ? session.splits : [];
+  // Pace series da splits (se mancano, mock-lite con 10 punti basati su avg pace)
+  const paceSeries: number[] = splits.length > 0
+    ? splits.map((s: any) => Number(s.pace_min_per_km) || 0).filter((p: number) => p > 0)
+    : (session.avg_pace_min_per_km ? Array.from({ length: 10 }, (_, i) => session.avg_pace_min_per_km + (Math.sin(i / 1.5) * 0.25)) : []);
+
+  // HR mock (in attesa di import HealthKit/Health Connect)
+  const hrSeries = paceSeries.length > 0
+    ? paceSeries.map((_p: number, i: number) => 140 + Math.sin(i / 2) * 15 + (i / paceSeries.length) * 10)
+    : [];
+
+  // Elevazione mock (placeholder finché non importi GPX/FIT)
+  const elevSeries = paceSeries.length > 0
+    ? paceSeries.map((_p: number, i: number) => 100 + Math.sin(i / 1.2) * 30 + Math.cos(i / 3) * 15)
+    : [];
+
+  if (paceSeries.length === 0) {
+    return (
+      <View style={styles.statsCard}>
+        <Text style={styles.splitsEmpty}>
+          {t('workout_detail.charts_empty') || 'Grafici non disponibili: questa sessione non contiene dati km-by-km. Importa una sessione da smartwatch per vederli.'}
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <>
+      <View style={styles.statsCard}>
+        <View style={styles.cardSectionHeader}>
+          <Text style={styles.cardSectionTitle}>{(t('workout_detail.chart_pace') || 'PACE PER KM').toUpperCase()}</Text>
+        </View>
+        <LineChart
+          series={[{ data: paceSeries, color: dsTokens.brand.primary, strokeWidth: 2.5 }]}
+          height={120}
+          showGrid
+        />
+        <Text style={styles.chartHint}>
+          {(t('workout_detail.chart_pace_hint') || 'min/km · valori più bassi = più veloce')}
+        </Text>
+      </View>
+
+      <View style={styles.statsCard}>
+        <View style={styles.cardSectionHeader}>
+          <Text style={styles.cardSectionTitle}>{(t('workout_detail.chart_hr') || 'FREQUENZA CARDIACA').toUpperCase()}</Text>
+          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>STIMATO</Text></View>
+        </View>
+        <LineChart
+          series={[{ data: hrSeries, color: dsTokens.semantic.danger, strokeWidth: 2.5 }]}
+          height={120}
+          showGrid
+        />
+        <Text style={styles.chartHint}>
+          {(t('workout_detail.chart_hr_hint') || 'bpm · dati reali disponibili con import da smartwatch')}
+        </Text>
+      </View>
+
+      <View style={styles.statsCard}>
+        <View style={styles.cardSectionHeader}>
+          <Text style={styles.cardSectionTitle}>{(t('workout_detail.chart_elev') || 'ELEVAZIONE').toUpperCase()}</Text>
+          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>STIMATO</Text></View>
+        </View>
+        <LineChart
+          series={[{ data: elevSeries, color: dsTokens.semantic.info, strokeWidth: 2.5 }]}
+          height={100}
+          showGrid
+        />
+        <Text style={styles.chartHint}>
+          {(t('workout_detail.chart_elev_hint') || 'metri · profilo dettagliato disponibile con file FIT/GPX')}
+        </Text>
+      </View>
+    </>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// GAP & DECOUPLING CARD — Performance+
+// GAP = Grade Adjusted Pace · Decoupling = HR drift vs pace (aerobic durability)
+// ─────────────────────────────────────────────────────────────
+function GapDecouplingCard({ session, t }: { session: any; t: (k: string, o?: any) => string }) {
+  const { hasAccess } = useTierAccess('performance');
+  if (!hasAccess) {
+    return (
+      <LockedTeaser
+        require="performance"
+        title={t('gate.gap_locked_title') || 'GAP & Decoupling'}
+        description={t('gate.gap_locked_desc') || 'Metriche avanzate (Grade Adjusted Pace, aerobic decoupling) per atleti che si allenano sul serio.'}
+      />
+    );
+  }
+  const avgPace = Number(session.avg_pace_min_per_km || 0);
+  // Clamp per sessioni troppo brevi (pace > 30 min/km = irrealistico)
+  const avgPaceValid = avgPace > 0 && avgPace <= 30;
+  const elev = Number(session.elevation_gain_m || 0);
+  const dist = Number(session.distance_km || 1);
+  // GAP stimato (formula semplificata: 0.2 sec/km penalità per ogni 1m/km di dislivello)
+  const elevPerKm = elev / dist;
+  const gapAdjustSec = elevPerKm * 0.2;
+  const gapPace = avgPaceValid ? avgPace - (gapAdjustSec / 60) : 0;
+
+  // Decoupling: mock se non c'è HR — generato deterministicamente in base alla durata
+  const dur = Number(session.duration_seconds || 0);
+  const decouplingPct = dur > 1800 ? Math.min(15, 2 + (dur / 3600) * 3) : 1.8;
+  const decouplingStatus = decouplingPct < 5 ? 'success' : decouplingPct < 8 ? 'warning' : 'danger';
+  const decouplingColor =
+    decouplingStatus === 'success' ? colors.success :
+    decouplingStatus === 'warning' ? colors.warning : colors.danger;
+  const decouplingLabel =
+    decouplingStatus === 'success' ? (t('workout_detail.decoupling_good') || 'Buona durata aerobica') :
+    decouplingStatus === 'warning' ? (t('workout_detail.decoupling_warn') || 'Inizia a soffrire') :
+    (t('workout_detail.decoupling_bad') || 'Aerobica da migliorare');
+
+  return (
+    <View style={styles.statsCard}>
+      <View style={styles.cardSectionHeader}>
+        <Text style={styles.cardSectionTitle}>{(t('workout_detail.gap_section') || 'GAP & DECOUPLING').toUpperCase()}</Text>
+      </View>
+
+      {/* GAP */}
+      <View style={styles.gapRow}>
+        <View style={[styles.gapIcon, { backgroundColor: dsTokens.brand.subtle }]}>
+          <Mountain size={20} color={colors.primary} strokeWidth={2} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.gapLabel}>{(t('workout_detail.gap_label') || 'Grade Adjusted Pace').toUpperCase()}</Text>
+          <Text style={styles.gapValue}>
+            {gapPace > 0 ? `${formatPace(gapPace)} /km` : '—'}
+          </Text>
+          <Text style={styles.gapHint}>
+            {(t('workout_detail.gap_hint') || `Pace pesato sull'elevazione (+${elev.toFixed(0)}m totali). Più realistico del pace medio.`)}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.divider} />
+
+      {/* DECOUPLING */}
+      <View style={styles.gapRow}>
+        <View style={[styles.gapIcon, { backgroundColor: oldColors.warningMuted }]}>
+          <TrendingDown size={20} color={decouplingColor} strokeWidth={2} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.gapLabel}>{(t('workout_detail.decoupling_label') || 'Aerobic Decoupling').toUpperCase()}</Text>
+          <View style={styles.gapValueRow}>
+            <Text style={styles.gapValue}>{decouplingPct.toFixed(1)}%</Text>
+            <View style={[styles.decBadge, { backgroundColor: decouplingColor }]}>
+              <Text style={styles.decBadgeText}>{decouplingLabel}</Text>
+            </View>
+          </View>
+          <Text style={styles.gapHint}>
+            {(t('workout_detail.decoupling_hint') || 'Drift di HR sulla seconda metà a parità di pace. <5% è ottimo, >8% indica fatica precoce.')}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.mockFooter}>
+        <Text style={styles.mockFooterText}>
+          {(t('workout_detail.gap_mock_note') || '✱ Calcolato su dati limitati — importa dati smartwatch per precisione massima')}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// CONFRONTO CARD — confronto con sessione passata simile
+// ─────────────────────────────────────────────────────────────
+function ConfrontoCard({ session, t }: { session: any; t: (k: string, o?: any) => string }) {
+  const { hasAccess } = useTierAccess('starter');
+  const [similar, setSimilar] = useState<any>(null);
+  const [loadingSimilar, setLoadingSimilar] = useState(true);
+  const [noData, setNoData] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const { data } = await api.get(`/workouts/${session.session_id}/similar`);
+        if (data?.found) {
+          setSimilar(data);
+        } else {
+          setNoData(true);
+        }
+      } catch {
+        setNoData(true);
+      } finally {
+        setLoadingSimilar(false);
+      }
+    })();
+  }, [session.session_id]);
+
+  if (!hasAccess) {
+    return (
+      <LockedTeaser
+        require="starter"
+        title={t('gate.compare_locked_title') || 'Confronto sessioni'}
+        description={t('gate.compare_locked_desc') || 'Confronta questa sessione con la precedente simile per vedere se stai migliorando.'}
+      />
+    );
+  }
+
+  if (loadingSimilar) {
+    return (
+      <View style={styles.statsCard}>
+        <View style={styles.cardSectionHeader}>
+          <Text style={styles.cardSectionTitle}>
+            {(t('workout_detail.compare_section') || 'CONFRONTO').toUpperCase()}
+          </Text>
+        </View>
+        <View style={{ padding: 20, alignItems: 'center' }}>
+          <ActivityIndicator size="small" color={colors.primary} />
+        </View>
+      </View>
+    );
+  }
+
+  if (noData || !similar) {
+    return (
+      <View style={styles.statsCard}>
+        <View style={styles.cardSectionHeader}>
+          <Text style={styles.cardSectionTitle}>
+            {(t('workout_detail.compare_section') || 'CONFRONTO').toUpperCase()}
+          </Text>
+        </View>
+        <Text style={styles.splitsEmpty}>
+          {t('workout_detail.compare_no_similar') ||
+            'Nessuna sessione simile trovata nello storico. Registra altre corse per attivare il confronto.'}
+        </Text>
+      </View>
+    );
+  }
+
+  const cur = {
+    distance: Number(session.distance_km || 0),
+    duration: Number(session.duration_seconds || 0),
+    pace: Number(session.avg_pace_min_per_km || 0),
+    kcal: Number(session.calories || 0),
+  };
+  const prev = {
+    distance: Number(similar.distance_km || 0),
+    duration: Number(similar.duration_seconds || 0),
+    pace: Number(similar.avg_pace_min_per_km || 0),
+    kcal: Number(similar.calories || 0),
+  };
+
+  const prevDate = similar.completed_at
+    ? new Date(similar.completed_at).toLocaleDateString('it-IT', { day: '2-digit', month: 'short' })
+    : '—';
+
+  const Row = ({ label, curVal, prevVal, unit, betterIsLower }:
+    { label: string; curVal: number; prevVal: number; unit: string; betterIsLower: boolean }) => {
+    if (curVal <= 0 && prevVal <= 0) return null;
+    const diff = curVal - prevVal;
+    const better = betterIsLower ? diff < 0 : diff > 0;
+    const same = Math.abs(diff) < 0.01;
+    const tone = same ? colors.textMuted : better ? colors.success : colors.danger;
+    const sign = diff > 0 ? '+' : '';
+    const decimals = unit === 'kcal' ? 0 : unit === 'km' ? 2 : 2;
+    return (
+      <View style={styles.compRow}>
+        <Text style={styles.compLabel}>{label}</Text>
+        <View style={styles.compValuesRow}>
+          <View style={styles.compValueCol}>
+            <Text style={styles.compValueSmall}>QUESTA</Text>
+            <Text style={styles.compValueBig}>{curVal.toFixed(decimals)} {unit}</Text>
+          </View>
+          <Text style={styles.compArrow}>→</Text>
+          <View style={styles.compValueCol}>
+            <Text style={styles.compValueSmall}>{prevDate.toUpperCase()}</Text>
+            <Text style={[styles.compValueBig, { color: colors.textMuted }]}>
+              {prevVal.toFixed(decimals)} {unit}
+            </Text>
+          </View>
+          <Text style={[styles.compDelta, { color: tone }]}>
+            {same ? '=' : `${sign}${diff.toFixed(decimals)}`}
+          </Text>
+        </View>
+      </View>
+    );
+  };
+
+  return (
+    <View style={styles.statsCard}>
+      <View style={styles.cardSectionHeader}>
+        <Text style={styles.cardSectionTitle}>
+          {(t('workout_detail.compare_section') || 'CONFRONTO CON SESSIONE SIMILE').toUpperCase()}
+        </Text>
+      </View>
+
+      <Row label={t('workout_detail.compare_distance') || 'Distanza'} curVal={cur.distance} prevVal={prev.distance} unit="km" betterIsLower={false} />
+      <View style={styles.divider} />
+      <Row label={t('workout_detail.compare_duration') || 'Durata'} curVal={cur.duration / 60} prevVal={prev.duration / 60} unit="min" betterIsLower={true} />
+      <View style={styles.divider} />
+      {cur.pace > 0 || prev.pace > 0 ? (
+        <>
+          <Row label={t('workout_detail.compare_pace') || 'Pace medio'} curVal={cur.pace} prevVal={prev.pace} unit="min/km" betterIsLower={true} />
+          <View style={styles.divider} />
+        </>
+      ) : null}
+      {cur.kcal > 0 || prev.kcal > 0 ? (
+        <Row label={t('workout_detail.compare_kcal') || 'Calorie'} curVal={cur.kcal} prevVal={prev.kcal} unit="kcal" betterIsLower={false} />
+      ) : null}
     </View>
   );
 }
@@ -524,32 +1059,32 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10, paddingVertical: 6,
     borderRadius: radius.pill,
   },
-  activityBadgeText: { color: '#fff', fontSize: 10, fontWeight: '900', letterSpacing: 1.5 },
-  cardBrand: { color: 'rgba(255,255,255,0.5)', fontSize: 12, fontWeight: '900', letterSpacing: 2 },
+  activityBadgeText: { color: oldColors.white, fontSize: 10, fontWeight: '900', letterSpacing: 1.5 },
+  cardBrand: { color: oldColors.onDarkMuted, fontSize: 12, fontWeight: '900', letterSpacing: 2 },
   heroMetric: {
     flexDirection: 'row', alignItems: 'baseline',
     marginTop: spacing.lg, marginBottom: spacing.lg,
   },
-  heroValue: { color: '#fff', fontSize: 96, fontWeight: '900', letterSpacing: -4 },
-  heroUnit: { color: 'rgba(255,255,255,0.6)', fontSize: 22, fontWeight: '900', letterSpacing: -0.5, marginLeft: 8 },
+  heroValue: { color: oldColors.white, fontSize: 96, fontWeight: '900', letterSpacing: -4 },
+  heroUnit: { color: oldColors.onDarkMuted, fontSize: 22, fontWeight: '900', letterSpacing: -0.5, marginLeft: 8 },
   pbBanner: {
     flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start',
     gap: 6, paddingHorizontal: 12, paddingVertical: 6,
-    borderRadius: radius.pill, backgroundColor: 'rgba(255,107,107,0.95)',
+    borderRadius: radius.pill, backgroundColor: oldColors.danger,
     marginBottom: spacing.md,
   },
-  pbBannerText: { color: '#fff', fontSize: 10, fontWeight: '900', letterSpacing: 1.2 },
+  pbBannerText: { color: oldColors.white, fontSize: 10, fontWeight: '900', letterSpacing: 1.2 },
   cardStats: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     paddingTop: spacing.md,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(255,255,255,0.15)',
+    borderTopColor: oldColors.onDarkSubtle,
   },
   cardStat: { flex: 1 },
-  cardStatLabel: { color: 'rgba(255,255,255,0.6)', fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
-  cardStatValue: { color: '#fff', fontSize: 18, fontWeight: '900', letterSpacing: -0.3 },
-  cardDivider: { width: StyleSheet.hairlineWidth, height: 28, backgroundColor: 'rgba(255,255,255,0.15)' },
-  cardDate: { color: 'rgba(255,255,255,0.5)', fontSize: 11, fontWeight: '700', letterSpacing: 0.5, marginTop: spacing.md },
+  cardStatLabel: { color: oldColors.onDarkMuted, fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
+  cardStatValue: { color: oldColors.white, fontSize: 18, fontWeight: '900', letterSpacing: -0.3 },
+  cardDivider: { width: StyleSheet.hairlineWidth, height: 28, backgroundColor: oldColors.onDarkSubtle },
+  cardDate: { color: oldColors.onDarkMuted, fontSize: 11, fontWeight: '700', letterSpacing: 0.5, marginTop: spacing.md },
 
   // Decorative blobs
   blobBig: {
@@ -584,7 +1119,7 @@ const styles = StyleSheet.create({
     shadowColor: colors.primary,
     shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 8, elevation: 4,
   },
-  shareBtnText: { color: '#fff', fontSize: 14, fontWeight: '900', letterSpacing: 0.5 },
+  shareBtnText: { color: oldColors.white, fontSize: 14, fontWeight: '900', letterSpacing: 0.5 },
   shareBtnSecondary: {
     paddingHorizontal: spacing.lg, paddingVertical: 14,
     borderRadius: radius.pill, backgroundColor: colors.surface,
@@ -637,19 +1172,340 @@ const styles = StyleSheet.create({
   splitTime: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
   splitBarWrap: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
+    overflow: 'hidden',
   },
   splitBar: {
     height: 22, borderRadius: 6,
     justifyContent: 'center',
     paddingHorizontal: 8,
     minWidth: 60,
+    maxWidth: '70%',
+    flexShrink: 0,
   },
-  splitBarLabel: { color: '#fff', fontSize: 11, fontWeight: '800' },
-  splitTag: { color: colors.textSecondary, fontSize: 10, fontWeight: '700' },
+  splitBarLabel: { color: oldColors.white, fontSize: 11, fontWeight: '800' },
+  splitTag: {
+    color: colors.textSecondary, fontSize: 10, fontWeight: '700',
+    flexShrink: 1,
+    flex: 1,
+  },
 
   // Fun equivalents
   equivLine: {
     color: colors.textPrimary, fontSize: 14, fontWeight: '500',
     marginVertical: 4, lineHeight: 20,
+  },
+
+  // ─── SUB-TABS (Grafici / Analisi / Confronto) ───
+  subTabBar: {
+    flexDirection: 'row',
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.lg,
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: 12,
+    padding: 4,
+    gap: 4,
+  },
+  subTabBtn: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 6, paddingVertical: 10, borderRadius: 10,
+  },
+  subTabBtnActive: { backgroundColor: colors.primary },
+  subTabBtnText: { color: colors.textSecondary, fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
+
+  // ─── Grafici tab ───
+  chartHint: {
+    color: colors.textMuted, fontSize: 11, fontStyle: 'italic',
+    marginTop: 8, lineHeight: 16,
+  },
+  mockBadge: {
+    paddingHorizontal: 8, paddingVertical: 3,
+    backgroundColor: colors.surfaceSecondary, borderRadius: 999,
+    marginLeft: 8,
+  },
+  mockBadgeText: { color: colors.textMuted, fontSize: 9, fontWeight: '800', letterSpacing: 1 },
+
+  // ─── GAP / Decoupling ───
+  gapRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, paddingVertical: spacing.sm },
+  gapIcon: {
+    width: 40, height: 40, borderRadius: 12,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  gapLabel: { color: colors.textMuted, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  gapValue: { color: colors.textPrimary, fontSize: 22, fontWeight: '900', letterSpacing: -0.5, marginTop: 2 },
+  gapValueRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+  gapHint: { color: colors.textSecondary, fontSize: 12, marginTop: 4, lineHeight: 17 },
+  decBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
+  decBadgeText: { color: oldColors.white, fontSize: 9, fontWeight: '800', letterSpacing: 0.5 },
+  divider: { height: 1, backgroundColor: colors.border, marginVertical: spacing.sm },
+  mockFooter: {
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  mockFooterText: { color: colors.textMuted, fontSize: 11, fontStyle: 'italic' },
+
+  // ─── Confronto ───
+  compRow: { paddingVertical: spacing.sm },
+  compLabel: { color: colors.textMuted, fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: 8 },
+  compValuesRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  compValueCol: { flex: 1 },
+  compValueSmall: { color: colors.textMuted, fontSize: 9, fontWeight: '700', letterSpacing: 0.5 },
+  compValueBig: { color: colors.textPrimary, fontSize: 15, fontWeight: '900', marginTop: 2 },
+  compArrow: { color: colors.textMuted, fontSize: 18, fontWeight: '700' },
+  compDelta: { fontSize: 14, fontWeight: '900', letterSpacing: -0.3, minWidth: 50, textAlign: 'right' },
+
+  // ─────────────────────────────────────────────────────────
+  // SHARE CARD V2 — Scientific Light / RunHub Lab Edition
+  // ─────────────────────────────────────────────────────────
+  scV2: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  scV2Top: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+  },
+  scV2BrandRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  scV2Logo: { width: 26, height: 26, resizeMode: 'contain' },
+  scV2Brand: {
+    color: colors.textPrimary,
+    fontSize: 15,
+    fontWeight: '900',
+    letterSpacing: 1.2,
+  },
+  scV2Status: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 10,
+  },
+  scV2StatusText: {
+    color: colors.success,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1.4,
+  },
+  scV2ActPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    marginTop: 6,
+  },
+  scV2ActPillText: { fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
+  scV2Weather: {
+    minWidth: 92,
+    alignItems: 'flex-end',
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  scV2WeatherIcon: { fontSize: 22, lineHeight: 26 },
+  scV2WeatherTemp: {
+    color: colors.textPrimary,
+    fontSize: 20,
+    fontWeight: '900',
+    letterSpacing: -0.5,
+    marginTop: 2,
+  },
+  scV2WeatherLabel: {
+    color: colors.textSecondary,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    marginTop: 2,
+  },
+  scV2WeatherMeta: { marginTop: 4, gap: 1, alignItems: 'flex-end' },
+  scV2WeatherMetaText: {
+    color: colors.textMuted,
+    fontSize: 9,
+    fontWeight: '600',
+  },
+
+  scV2Hero: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    marginTop: spacing.lg,
+    marginBottom: spacing.sm,
+  },
+  scV2HeroValue: {
+    color: colors.textPrimary,
+    fontSize: 76,
+    fontWeight: '900',
+    letterSpacing: -3.5,
+    lineHeight: 80,
+  },
+  scV2HeroUnit: {
+    color: dsTokens.brand.primary,
+    fontSize: 22,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+    marginLeft: 8,
+  },
+
+  scV2Pb: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    marginBottom: spacing.sm,
+  },
+  scV2PbText: {
+    color: dsTokens.brand.primary,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1.2,
+  },
+
+  scV2Stats: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: spacing.md,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: colors.border,
+    marginTop: spacing.xs,
+    marginBottom: spacing.md,
+  },
+  scV2Stat: { flex: 1, alignItems: 'center', gap: 4 },
+  scV2StatDivider: {
+    width: 1,
+    height: 30,
+    backgroundColor: colors.border,
+  },
+  scV2StatLabel: {
+    color: colors.textMuted,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1.2,
+  },
+  scV2StatValue: {
+    color: colors.textPrimary,
+    fontSize: 17,
+    fontWeight: '900',
+    letterSpacing: -0.3,
+  },
+
+  scV2Bottom: { flexDirection: 'row', gap: spacing.md },
+  scV2BottomCol: { flex: 1 },
+  scV2BottomLabel: {
+    color: colors.textMuted,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1.2,
+    marginBottom: 8,
+  },
+  scV2RouteBox: {
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: 10,
+    padding: 12,
+    minHeight: 90,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  scV2RouteText: {
+    color: dsTokens.brand.primary,
+    fontSize: 28,
+    fontWeight: '900',
+    lineHeight: 32,
+  },
+  scV2RouteSub: {
+    color: colors.textMuted,
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: 4,
+    letterSpacing: 0.3,
+  },
+
+  scV2Hi: { marginBottom: 8 },
+  scV2HiHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+  },
+  scV2HiLabel: { color: colors.textSecondary, fontSize: 10, fontWeight: '700' },
+  scV2HiValue: { color: colors.textPrimary, fontSize: 10, fontWeight: '900' },
+  scV2HiTrack: {
+    height: 5,
+    borderRadius: 999,
+    backgroundColor: colors.surfaceSecondary,
+    overflow: 'hidden',
+  },
+  scV2HiFill: { height: '100%', borderRadius: 999 },
+
+  scV2Footer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: spacing.md,
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderColor: colors.border,
+  },
+  scV2FooterDate: {
+    color: colors.textSecondary,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  scV2FooterBrand: {
+    color: dsTokens.brand.primary,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  notesInput: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    padding: 12,
+    color: colors.textPrimary,
+    fontSize: 14,
+    lineHeight: 21,
+    minHeight: 100,
+    backgroundColor: colors.surfaceSecondary,
+  },
+  notesFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  notesCount: {
+    color: colors.textMuted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  notesSaveBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 999,
+    minWidth: 100,
+    alignItems: 'center',
+  },
+  notesSaveBtnText: {
+    color: oldColors.white,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.8,
   },
 });

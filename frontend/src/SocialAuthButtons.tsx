@@ -25,7 +25,7 @@ export function SocialAuthButtons({ mode = 'login' }: Props) {
     if (!user?.onboarding_completed) {
       router.replace('/onboarding');
     } else {
-      router.replace('/(tabs)/home');
+      router.replace('/(tabs)/lab');
     }
   };
 
@@ -119,6 +119,7 @@ const styles = StyleSheet.create({
   googleBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm,
     backgroundColor: '#fff', paddingVertical: spacing.md, borderRadius: radius.pill,
+    borderWidth: 1, borderColor: colors.border,
     minHeight: 50,
   },
   googleBtnText: { color: '#000', fontWeight: '700', fontSize: 15 },

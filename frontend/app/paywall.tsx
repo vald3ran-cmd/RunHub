@@ -13,7 +13,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, spacing, radius } from '../src/theme';
+import { colors as oldColors, spacing as oldSpacing, radius as oldRadius } from '../src/theme';
+import { tokens as dsTokens, FontProvider } from '../src/design-system';
 import { api } from '../src/api';
 import {
   fetchOfferings,
@@ -24,6 +25,23 @@ import {
 } from '../src/revenuecat';
 import { useAuth } from '../src/auth';
 import { useT } from '../src/i18n';
+
+// ── Scientific Light shim ──
+const colors = {
+  primary: dsTokens.brand.primary,
+  primaryMuted: dsTokens.brand.subtle,
+  background: dsTokens.neutral.background,
+  surface: dsTokens.neutral.card,
+  surfaceSecondary: dsTokens.neutral.surfaceSoft,
+  textPrimary: dsTokens.text.primary,
+  textSecondary: dsTokens.text.secondary,
+  textMuted: dsTokens.text.muted,
+  border: dsTokens.neutral.border,
+  danger: dsTokens.semantic.danger,
+  success: dsTokens.semantic.success,
+};
+const spacing = { ...oldSpacing };
+const radius = { ...oldRadius };
 
 type Period = 'monthly' | 'yearly';
 type TierKey = 'starter' | 'performance' | 'elite';
@@ -46,7 +64,7 @@ const TIERS: TierDef[] = [
     key: 'starter',
     name: 'Starter',
     taglineKey: 'paywall.tier_starter_tagline',
-    color: '#3B82F6',
+    color: oldColors.success,
     featuresKeys: ['paywall.starter_f1', 'paywall.starter_f2', 'paywall.starter_f3', 'paywall.starter_f4'],
     monthlyProductId: 'com.runhub.app.sub.starter.monthly',
     yearlyProductId: 'com.runhub.app.sub.starter.yearly',
@@ -57,7 +75,7 @@ const TIERS: TierDef[] = [
     key: 'performance',
     name: 'Performance',
     taglineKey: 'paywall.tier_performance_tagline',
-    color: '#FF3B30',
+    color: dsTokens.brand.primary,
     popular: true,
     featuresKeys: ['paywall.perf_f1', 'paywall.perf_f2', 'paywall.perf_f3', 'paywall.perf_f4', 'paywall.perf_f5'],
     monthlyProductId: 'com.runhub.app.sub.performance.monthly.v2',
@@ -69,7 +87,7 @@ const TIERS: TierDef[] = [
     key: 'elite',
     name: 'Elite',
     taglineKey: 'paywall.tier_elite_tagline',
-    color: '#F59E0B',
+    color: oldColors.gold,
     featuresKeys: ['paywall.elite_f1', 'paywall.elite_f2', 'paywall.elite_f3', 'paywall.elite_f4', 'paywall.elite_f5', 'paywall.elite_f6'],
     monthlyProductId: 'com.runhub.app.sub.elite.monthly',
     yearlyProductId: 'com.runhub.app.sub.elite.yearly',
@@ -79,6 +97,14 @@ const TIERS: TierDef[] = [
 ];
 
 export default function PaywallScreen() {
+  return (
+    <FontProvider>
+      <PaywallInner />
+    </FontProvider>
+  );
+}
+
+function PaywallInner() {
   const router = useRouter();
   const { user, refresh } = useAuth();
   const { t } = useT();
@@ -221,7 +247,7 @@ export default function PaywallScreen() {
           const available = currentOfferings?.availablePackages
             ?.map((p: any) => p.product?.identifier || p.identifier)
             .filter(Boolean)
-            .join('\n• ') || 'nessuna offerta ricevuta';
+            .join('\n• ') || t('paywall_debug.no_offer_received');
           const d = rcDiagnostic;
           const debugInfo =
             `\n\n— DEBUG RC —\n` +
@@ -339,6 +365,42 @@ export default function PaywallScreen() {
           </TouchableOpacity>
         </View>
 
+        {/* ── FREE TIER CARD (mostra cosa hai già a costo zero) ── */}
+        {currentTier === 'free' ? (
+          <View style={[styles.freeCard]} testID="paywall-free-card">
+            <View style={styles.cardHeader}>
+              <View style={{ flex: 1 }}>
+                <View style={styles.freeTitleRow}>
+                  <Text style={styles.freeTierName}>Free</Text>
+                  <View style={styles.currentBadge}>
+                    <Text style={styles.currentBadgeText}>{t('paywall.current')}</Text>
+                  </View>
+                </View>
+                <Text style={styles.tierTagline}>
+                  {t('paywall.tier_free_tagline') || 'Quello che hai già, senza costi'}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.priceRow}>
+              <Text style={styles.freePrice}>0 €</Text>
+              <Text style={styles.priceUnit}>/{t('paywall.month') || 'mese'}</Text>
+            </View>
+            <View style={styles.features}>
+              {[
+                t('paywall.free_f1') || 'Piani di allenamento predefiniti',
+                t('paywall.free_f2') || 'Import 5 file FIT/GPX al mese',
+                t('paywall.free_f3') || 'Tracking GPS dal telefono',
+                t('paywall.free_f4') || 'Diario sessioni base',
+              ].map((line, i) => (
+                <View key={i} style={styles.featureRow}>
+                  <Ionicons name="checkmark-circle" size={18} color={colors.success} />
+                  <Text style={styles.featureText}>{line}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
         {/* Cards tier */}
         {TIERS.map((tier) => {
           const fallbackPrice = period === 'monthly' ? tier.monthlyPrice : tier.yearlyPrice;
@@ -400,7 +462,7 @@ export default function PaywallScreen() {
                 testID={`paywall-cta-${tier.key}`}
               >
                 {isLoadingThis ? (
-                  <ActivityIndicator color="#fff" />
+                  <ActivityIndicator color={oldColors.white} />
                 ) : (
                   <Text style={styles.ctaText}>
                     {isCurrent ? t('paywall.current_plan') : t('paywall.subscribe_to', { tier: tier.name })}
@@ -484,9 +546,9 @@ const styles = StyleSheet.create({
   },
   periodBtnActive: { backgroundColor: colors.primary },
   periodBtnText: { color: colors.textSecondary, fontSize: 14, fontWeight: '700' },
-  periodBtnTextActive: { color: '#fff' },
-  saveBadge: { backgroundColor: '#10B981', paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.sm },
-  saveBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800' },
+  periodBtnTextActive: { color: oldColors.white },
+  saveBadge: { backgroundColor: oldColors.success, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.sm },
+  saveBadgeText: { color: oldColors.white, fontSize: 10, fontWeight: '800' },
 
   card: {
     backgroundColor: colors.surface,
@@ -494,6 +556,23 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     marginBottom: spacing.md,
     borderWidth: 2,
+  },
+  freeCard: {
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  freeTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  freeTierName: {
+    color: colors.textPrimary,
+    fontSize: 22, fontWeight: '900', letterSpacing: -0.4,
+  },
+  freePrice: {
+    color: colors.textPrimary,
+    fontSize: 34, fontWeight: '900', letterSpacing: -0.8,
   },
   cardPopular: {
     borderWidth: 2,
@@ -507,7 +586,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: radius.pill,
   },
-  popularBadgeText: { color: '#fff', fontSize: 11, fontWeight: '900', letterSpacing: 1 },
+  popularBadgeText: { color: oldColors.white, fontSize: 11, fontWeight: '900', letterSpacing: 1 },
 
   cardHeader: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: spacing.sm },
   tierName: { fontSize: 24, fontWeight: '900', letterSpacing: 0.5 },
@@ -518,7 +597,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: radius.sm,
   },
-  currentBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800' },
+  currentBadgeText: { color: oldColors.white, fontSize: 10, fontWeight: '800' },
 
   priceRow: { flexDirection: 'row', alignItems: 'baseline', marginTop: spacing.xs },
   price: { color: colors.textPrimary, fontSize: 36, fontWeight: '900' },
@@ -536,7 +615,7 @@ const styles = StyleSheet.create({
     marginTop: spacing.xs,
   },
   ctaDisabled: { opacity: 0.5 },
-  ctaText: { color: '#fff', fontSize: 16, fontWeight: '800', letterSpacing: 0.5 },
+  ctaText: { color: oldColors.white, fontSize: 16, fontWeight: '800', letterSpacing: 0.5 },
 
   restoreBtn: { alignItems: 'center', paddingVertical: spacing.md, marginTop: spacing.sm },
   restoreText: { color: colors.primary, fontSize: 14, fontWeight: '600' },
