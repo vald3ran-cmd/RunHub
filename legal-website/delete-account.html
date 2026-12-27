@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Elimina il tuo account — RunHub</title>
+  <meta name="description" content="Come eliminare il tuo account RunHub e i dati associati, dall'app o via email.">
+  <style>
+    :root {
+      --bg: #0F1115;
+      --surface: #181B22;
+      --text: #FFFFFF;
+      --text-secondary: #B8BCC5;
+      --text-muted: #8A8F99;
+      --primary: #FF3B30;
+      --border: #2A2E38;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 20px 24px;
+      background: var(--surface);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .header-inner { max-width: 1100px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; }
+    .logo { font-weight: 900; font-size: 20px; color: var(--primary); letter-spacing: -0.5px; text-decoration: none; }
+    .logo span { color: var(--text); }
+    nav a { color: var(--text-secondary); text-decoration: none; margin-left: 24px; font-size: 14px; font-weight: 600; }
+    nav a:hover { color: var(--primary); }
+    main { max-width: 800px; margin: 0 auto; padding: 48px 24px 96px; }
+    h1 { font-size: 40px; font-weight: 900; margin-bottom: 8px; letter-spacing: -1px; }
+    h1 span { color: var(--primary); }
+    .lead { color: var(--text-secondary); font-size: 18px; margin-bottom: 40px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      margin-bottom: 20px;
+    }
+    .card h2 { font-size: 22px; font-weight: 800; margin-bottom: 12px; }
+    .card p { color: var(--text-secondary); margin-bottom: 16px; }
+    .btn {
+      display: inline-block;
+      background: var(--primary);
+      color: #fff;
+      padding: 12px 24px;
+      border-radius: 999px;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15px;
+      transition: opacity 0.2s;
+    }
+    .btn:hover { opacity: 0.85; }
+    .btn-outline {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .faq { margin-top: 40px; }
+    .faq h2 { font-size: 28px; margin-bottom: 24px; font-weight: 900; letter-spacing: -0.5px; }
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px 24px;
+      margin-bottom: 12px;
+      cursor: pointer;
+    }
+    details[open] { border-color: var(--primary); }
+    summary { font-weight: 700; font-size: 16px; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: '+'; float: right; color: var(--primary); font-size: 20px; font-weight: 300; }
+    details[open] summary::after { content: '−'; }
+    details p { color: var(--text-secondary); margin-top: 12px; font-size: 15px; }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 32px 24px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    footer a { color: var(--text-secondary); text-decoration: none; margin: 0 12px; }
+    footer a:hover { color: var(--primary); }
+    .card ol, .card ul { color: var(--text-secondary); padding-left: 22px; }
+    .card li { margin-bottom: 8px; }
+    .card ol + p, .card ul + p { margin-top: 16px; }
+    .card a:not(.btn) { color: var(--primary); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a href="/" class="logo">Run<span>Hub</span></a>
+      <nav>
+        <a href="/terms">Termini</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/support">Supporto</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <h1>Elimina il tuo <span>account</span> RunHub</h1>
+    <p class="lead">Puoi eliminare l'account e i tuoi dati dall'app oppure via email, senza reinstallare RunHub.</p>
+
+    <div class="card">
+      <h2>Richiesta via email</h2>
+      <p>Scrivi a <strong>support@apprunhub.com</strong> dall'indirizzo email con cui ti sei registrato, con oggetto "Eliminazione account". Completiamo l'eliminazione entro 30 giorni.</p>
+      <a href="mailto:support@apprunhub.com?subject=Eliminazione%20account%20RunHub&amp;body=Chiedo%20l%27eliminazione%20del%20mio%20account%20RunHub%20e%20dei%20dati%20associati." class="btn">Richiedi l'eliminazione</a>
+    </div>
+
+    <div class="card">
+      <h2>Dall'app</h2>
+      <ol>
+        <li>Apri RunHub e accedi.</li>
+        <li>Vai su Profilo → Account &amp; Privacy.</li>
+        <li>Tocca Elimina Account e conferma.</li>
+      </ol>
+      <p>L'eliminazione è immediata e definitiva.</p>
+    </div>
+
+    <div class="card">
+      <h2>Se hai un abbonamento</h2>
+      <p>Eliminare l'account non annulla l'abbonamento. Annullalo prima dallo store:</p>
+      <ul>
+        <li><strong>Android:</strong> Google Play Store → Profilo → Pagamenti e abbonamenti → Abbonamenti → RunHub → Annulla.</li>
+        <li><strong>iPhone:</strong> Impostazioni → il tuo nome → Abbonamenti → RunHub → Annulla.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Cosa succede ai dati</h2>
+      <ul>
+        <li><strong>Eliminati:</strong> profilo, corse e percorsi GPS, dati di salute importati, traguardi, piani personali, amicizie, commenti, eventi creati.</li>
+        <li><strong>Conservati:</strong> i dati di fatturazione, anonimizzati, per 10 anni (obbligo fiscale).</li>
+      </ul>
+      <p>I dettagli sono nella <a href="/privacy">Privacy Policy</a>.</p>
+    </div>
+
+    <div class="card" lang="en">
+      <h2>Delete your RunHub account</h2>
+      <p>Email <strong>support@apprunhub.com</strong> from your registered address with the subject "Delete account". We complete the deletion within 30 days. In the app, go to Profile → Account &amp; Privacy → Delete Account. Deleting your account does not cancel a subscription: cancel it first in Google Play or the App Store. We keep anonymised billing records for 10 years.</p>
+    </div>
+  </main>
+
+  <footer>
+    <div>
+      <a href="/">Home</a>
+      <a href="/terms">Termini</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/support">Supporto</a>
+      <a href="/delete-account">Elimina account</a>
+    </div>
+    <div style="margin-top: 12px;">
+      © 2026 RunHub. Tutti i diritti riservati.
+    </div>
+  </footer>
+</body>
+</html>
