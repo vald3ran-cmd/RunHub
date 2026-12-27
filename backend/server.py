@@ -938,19 +938,30 @@ async def delete_my_account(user: dict = Depends(get_current_user)):
 
     deleted = {"user_id": uid, "collections": {}}
 
+    session_ids = [
+        w["session_id"]
+        async for w in db.workout_sessions.find({"user_id": uid}, {"_id": 0, "session_id": 1})
+        if w.get("session_id")
+    ]
+
     # Cascade delete
     for coll, filters in [
-        ("users", {"user_id": uid}),
+        # Prima i dati collegati alle corse, poi le corse, per ultimo l'utente
+        ("workout_comments", {"$or": [{"user_id": uid}, {"session_id": {"$in": session_ids}}]}),
+        ("workout_likes", {"$or": [{"user_id": uid}, {"session_id": {"$in": session_ids}}]}),
         ("workout_sessions", {"user_id": uid}),
-        ("friendships", {"$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
-        ("friend_requests", {"$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
-        ("comments", {"user_id": uid}),
-        ("likes", {"user_id": uid}),
-        ("onboarding", {"user_id": uid}),
-        ("push_tokens", {"user_id": uid}),
-        ("wearables_samples", {"user_id": uid}),
-        ("badges", {"user_id": uid}),
+        ("friendships", {"users": uid}),
+        ("goals", {"user_id": uid}),
+        ("plans", {"created_by": uid}),
+        ("user_badges", {"user_id": uid}),
+        ("wearable_daily", {"user_id": uid}),
+        ("nearby_locations", {"user_id": uid}),
+        ("ai_jobs", {"user_id": uid}),
+        ("athletes", {"$or": [{"coach_id": uid}, {"linked_user_id": uid}]}),
+        ("referrals", {"$or": [{"referrer_user_id": uid}, {"referred_user_id": uid}]}),
+        ("events", {"organizer_id": uid}),
         ("otp_codes", {"email": user_email}),
+        ("users", {"user_id": uid}),
     ]:
         try:
             result = await db[coll].delete_many(filters)
@@ -958,6 +969,15 @@ async def delete_my_account(user: dict = Depends(get_current_user)):
         except Exception as e:
             logger.warning(f"Errore cancellazione {coll}: {e}")
             deleted["collections"][coll] = 0
+
+    # Eventi organizzati da altri: togli iscrizione e messaggi in chat
+    try:
+        await db.events.update_many(
+            {"$or": [{"participants": uid}, {"chat.user_id": uid}]},
+            {"$pull": {"participants": uid, "chat": {"user_id": uid}}},
+        )
+    except Exception as e:
+        logger.warning(f"Errore rimozione da eventi: {e}")
 
     # NOTA: payment_transactions conservati 10 anni per obbligo fiscale (anonimizzati: rimuoviamo email/nome)
     try:
