@@ -178,6 +178,9 @@ export function instantSpeedMs(coords: Coord[], windowSec: number = 6): number {
     }
     oldestIdx = i;
   }
+  // Sparse fixes: with a single point in the window use the last segment, so a
+  // delay between two points is not mistaken for standing still.
+  if (oldestIdx === coords.length - 1) oldestIdx--;
   const start = coords[oldestIdx];
   const dtSec = (last.timestamp - start.timestamp) / 1000;
   if (dtSec <= 0.5) return 0;
@@ -190,7 +193,7 @@ export function instantSpeedMs(coords: Coord[], windowSec: number = 6): number {
   return distM / dtSec;
 }
 
-function haversineM(lat1: number, lon1: number, lat2: number, lon2: number) {
+export function haversineM(lat1: number, lon1: number, lat2: number, lon2: number) {
   const R = 6371000;
   const toRad = (d: number) => (d * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);

@@ -18,10 +18,11 @@ import { isAdMobAvailable } from '../src/adMobConfig';
 import {
   KmSplit, ManualLap, Coord,
   parseTargetPace, formatPace, paceStatus, PaceStatus,
-  computeElevationGain, estimateCalories,
-  detectKmCrossing, buildSplit, instantSpeedMs,
+  computeElevationGain, estimateCalories, instantSpeedMs,
   ttsForKmSplit, ttsManualLap,
 } from '../src/runMetrics';
+import { GpsPoint, RunTrack, addPoints, emptyTrack, isMovingAgain, isUsablePoint } from '../src/runTracker';
+import { startRunLocation } from '../src/runLocation';
 import { fetchWeather, WeatherSnapshot } from '../src/weather';
 import { loadRunSettings, RunSettings, DEFAULT_SETTINGS, VoiceFrequency } from '../src/runSettings';
 import { useT } from '../src/i18n';
@@ -121,14 +122,14 @@ function RunActiveInner() {
     };
   }, []);
 
-  const lastKmCompletedRef = useRef<number>(0);
   const last5MinAnnouncedRef = useRef<number>(0);
   const lastLapAnchorRef = useRef<{ km: number; sec: number }>({ km: 0, sec: 0 });
   const stationarySinceRef = useRef<number>(0);
   const settingsRef = useRef<RunSettings>(DEFAULT_SETTINGS);
-  const splitsRef = useRef<KmSplit[]>([]);
-  const coordsRef = useRef<Coord[]>([]);
-  const distanceRef = useRef<number>(0);
+  // Source of truth for the recorded run: React may not re-render while the
+  // screen is locked, so nothing here can depend on state updates.
+  const trackRef = useRef<RunTrack>(emptyTrack());
+  const pointsWhilePausedRef = useRef<Coord[]>([]);
   const elapsedRef = useRef<number>(0);
   const weatherFetchedRef = useRef<boolean>(false);
 
@@ -137,117 +138,118 @@ function RunActiveInner() {
     try { Speech.stop(); Speech.speak(text, { language: t('run.tts_locale'), rate: 1.0 }); } catch {}
   };
 
-  const subRef = useRef<Location.LocationSubscription | null>(null);
+  const subRef = useRef<{ remove: () => void } | null>(null);
+  const mountedRef = useRef(true);
   const pausedRef = useRef(false);
+  const autoPausedRef = useRef(false);
   const startTimeRef = useRef<number>(0);
   const pausedDurationRef = useRef<number>(0);
   const pauseStartRef = useRef<number>(0);
 
-  useEffect(() => {
-    pausedRef.current = isPaused;
-    if (isPaused) pauseStartRef.current = Date.now();
-    else if (pauseStartRef.current) {
-      pausedDurationRef.current += Date.now() - pauseStartRef.current;
-      pauseStartRef.current = 0;
+  const setPaused = (paused: boolean, auto = false) => {
+    if (paused !== pausedRef.current) {
+      if (paused) {
+        pauseStartRef.current = Date.now();
+      } else {
+        pausedDurationRef.current += Date.now() - pauseStartRef.current;
+        pauseStartRef.current = 0;
+      }
+      pausedRef.current = paused;
+      stationarySinceRef.current = 0;
+      pointsWhilePausedRef.current = [];
     }
-  }, [isPaused]);
+    autoPausedRef.current = paused && auto;
+    setIsPaused(paused);
+    setAutoPaused(paused && auto);
+  };
+
+  // Run time in seconds, pauses excluded
+  const elapsedNow = () => {
+    if (!startTimeRef.current) return 0;
+    const now = pausedRef.current ? pauseStartRef.current : Date.now();
+    return Math.max((now - startTimeRef.current - pausedDurationRef.current) / 1000, 0);
+  };
+
+  // Below this speed (m/s) the runner is considered still: 0.4 ≈ very slow walk
+  const stillSpeed = activityType === 'bike' ? 1.0 : 0.4;
+
+  // Called every 500 ms and on every GPS delivery: Android stops JS timers when
+  // the screen is locked, GPS deliveries keep coming.
+  const tick = () => {
+    if (pausedRef.current || !startTimeRef.current) return;
+    const now = Date.now();
+    const total = Math.floor(elapsedNow());
+    setElapsed(total);
+    elapsedRef.current = total;
+
+    // ── Live calories (MET-based) ────────────────────────────
+    const kcal = estimateCalories({
+      activity: activityType,
+      distanceKm: trackRef.current.distanceKm,
+      elapsedSec: total,
+      weightKg: settingsRef.current.weightKg,
+    });
+    setLiveCalories(kcal);
+
+    // ── Every-5-min announcement (Performance+) ─────────────
+    if (hasPerformance && settingsRef.current.voiceFrequency === 'every_5min') {
+      const fiveMinBucket = Math.floor(total / 300);
+      if (fiveMinBucket > last5MinAnnouncedRef.current && fiveMinBucket > 0) {
+        last5MinAnnouncedRef.current = fiveMinBucket;
+        const totalMin = Math.floor(total / 60);
+        const km = trackRef.current.distanceKm.toFixed(2).replace('.', ',');
+        speak(t('run.tts_5min', { totalMin, km }));
+      }
+    }
+
+    // ── Auto-pause detection (Performance+) ─────────────────
+    if (hasPerformance && settingsRef.current.autoPauseEnabled && Platform.OS !== 'web') {
+      const { coords: recorded } = trackRef.current;
+      if (instantSpeedMs(recorded, 6) < stillSpeed && recorded.length > 3) {
+        if (stationarySinceRef.current === 0) stationarySinceRef.current = now;
+        else if ((now - stationarySinceRef.current) > 5000) {
+          setPaused(true, true);
+          speak(t('run.tts_auto_pause'));
+          return;
+        }
+      } else {
+        stationarySinceRef.current = 0;
+      }
+    }
+
+    if (hasSteps) {
+      // Compute step position
+      let rem = total;
+      for (let i = 0; i < steps.length; i++) {
+        if (rem < steps[i].duration_seconds) {
+          if (lastStepAnnouncedRef.current !== i) {
+            lastStepAnnouncedRef.current = i;
+            const step = steps[i];
+            const label = (t(`run.step_${step.type}`) !== `run.step_${step.type}`)
+              ? t(`run.step_${step.type}`)
+              : (stepTypeLabels[step.type] || step.type);
+            speak(`${label}. ${step.description}`);
+          }
+          setStepIndex(i); setStepElapsed(rem); return;
+        }
+        rem -= steps[i].duration_seconds;
+      }
+      if (lastStepAnnouncedRef.current !== steps.length) {
+        lastStepAnnouncedRef.current = steps.length;
+        speak(t('run.tts_workout_complete'));
+      }
+      setStepIndex(steps.length);
+    }
+  };
+  const tickRef = useRef(tick);
+  tickRef.current = tick;
 
   // Ticker
   useEffect(() => {
     if (!running) return;
-    const id = setInterval(() => {
-      if (pausedRef.current) return;
-      const now = Date.now();
-      const total = Math.floor((now - startTimeRef.current - pausedDurationRef.current) / 1000);
-      setElapsed(total);
-      elapsedRef.current = total;
-
-      // ── Live calories (MET-based) ────────────────────────────
-      const kcal = estimateCalories({
-        activity: activityType,
-        distanceKm: distanceRef.current,
-        elapsedSec: total,
-        weightKg: settingsRef.current.weightKg,
-      });
-      setLiveCalories(kcal);
-
-      // ── Km split detection (auto-lap) ────────────────────────
-      const newKm = detectKmCrossing(distanceRef.current, lastKmCompletedRef.current);
-      if (newKm > 0) {
-        const prevTotal = splitsRef.current.length > 0
-          ? splitsRef.current[splitsRef.current.length - 1].totalSec
-          : 0;
-        const split = buildSplit(newKm, total, prevTotal);
-        const updated = [...splitsRef.current, split];
-        splitsRef.current = updated;
-        setSplits(updated);
-        lastKmCompletedRef.current = newKm;
-        // Voice announcement based on user prefs
-        const freq = settingsRef.current.voiceFrequency;
-        if (freq === 'every_km' || freq === 'every_5min') {
-          speak(ttsForKmSplit(split, activityType, t));
-        }
-      }
-
-      // ── Every-5-min announcement (Performance+) ─────────────
-      if (hasPerformance && settingsRef.current.voiceFrequency === 'every_5min') {
-        const fiveMinBucket = Math.floor(total / 300);
-        if (fiveMinBucket > last5MinAnnouncedRef.current && fiveMinBucket > 0) {
-          last5MinAnnouncedRef.current = fiveMinBucket;
-          const totalMin = Math.floor(total / 60);
-          const km = distanceRef.current.toFixed(2).replace('.', ',');
-          speak(t('run.tts_5min', { totalMin, km }));
-        }
-      }
-
-      // ── Auto-pause detection (Performance+) ─────────────────
-      if (hasPerformance && settingsRef.current.autoPauseEnabled && Platform.OS !== 'web') {
-        const sp = instantSpeedMs(coordsRef.current, 6);
-        // Threshold: 0.4 m/s ≈ very slow walk (or stop). For bike, 1.0 m/s
-        const threshold = activityType === 'bike' ? 1.0 : 0.4;
-        if (sp < threshold && coordsRef.current.length > 3) {
-          if (stationarySinceRef.current === 0) stationarySinceRef.current = now;
-          else if (!pausedRef.current && (now - stationarySinceRef.current) > 5000) {
-            setIsPaused(true);
-            setAutoPaused(true);
-            speak(t('run.tts_auto_pause'));
-          }
-        } else {
-          stationarySinceRef.current = 0;
-          if (autoPaused && pausedRef.current) {
-            setIsPaused(false);
-            setAutoPaused(false);
-            speak(t('run.tts_resume'));
-          }
-        }
-      }
-
-      if (hasSteps) {
-        // Compute step position
-        let rem = total;
-        for (let i = 0; i < steps.length; i++) {
-          if (rem < steps[i].duration_seconds) {
-            if (lastStepAnnouncedRef.current !== i) {
-              lastStepAnnouncedRef.current = i;
-              const step = steps[i];
-              const label = (t(`run.step_${step.type}`) !== `run.step_${step.type}`)
-                ? t(`run.step_${step.type}`)
-                : (stepTypeLabels[step.type] || step.type);
-              speak(`${label}. ${step.description}`);
-            }
-            setStepIndex(i); setStepElapsed(rem); return;
-          }
-          rem -= steps[i].duration_seconds;
-        }
-        if (lastStepAnnouncedRef.current !== steps.length) {
-          lastStepAnnouncedRef.current = steps.length;
-          speak(t('run.tts_workout_complete'));
-        }
-        setStepIndex(steps.length);
-      }
-    }, 500);
+    const id = setInterval(() => tickRef.current(), 500);
     return () => clearInterval(id);
-  }, [running, hasSteps, audioEnabled, activityType, autoPaused]);
+  }, [running]);
 
   // ── Load user settings on mount ─────────────────────────────────
   useEffect(() => {
@@ -260,36 +262,67 @@ function RunActiveInner() {
     })();
   }, []);
 
-  const requestAndStart = async () => {
-    // Helper: handle a new GPS point — updates coords/distance/elevation/refs.
-    const pushCoord = (npt: Coord) => {
-      setCoords(prev => {
-        let nextDist = distanceRef.current;
-        if (prev.length > 0) {
-          const last = prev[prev.length - 1];
-          const d = haversine(last.lat, last.lng, npt.lat, npt.lng);
-          if (d > 0.002 && d < 0.2) {
-            nextDist = nextDist + d;
-            distanceRef.current = nextDist;
-            setDistance(nextDist);
-          }
-        }
-        const next = [...prev, npt];
-        coordsRef.current = next;
-        // Re-compute elevation gain every ~10 coords (cheap heuristic)
-        if (next.length % 10 === 0) {
-          const gain = computeElevationGain(next);
-          setElevationGain(gain);
-        }
-        // Fetch weather once after we have first reliable fix
-        if (!weatherFetchedRef.current && next.length >= 1) {
-          weatherFetchedRef.current = true;
-          fetchWeather(npt.lat, npt.lng).then(w => { if (w) setWeather(w); }).catch(() => {});
-        }
-        return next;
-      });
-    };
+  // Handles new GPS points: updates route, distance, km splits, elevation.
+  const recordPoints = (received: GpsPoint[]) => {
+    let points = received.filter(isUsablePoint);
+    if (points.length === 0) return;
 
+    if (pausedRef.current) {
+      if (!autoPausedRef.current) return;
+      // Auto-pause ends by itself once the runner is moving again
+      const seen = [...pointsWhilePausedRef.current, ...points];
+      if (!isMovingAgain(seen, stillSpeed)) {
+        pointsWhilePausedRef.current = seen.slice(-2);
+        return;
+      }
+      setPaused(false);
+      speak(t('run.tts_resume'));
+      points = seen.slice(-3);
+    }
+
+    const before = trackRef.current;
+    const track = addPoints(before, points, elapsedNow());
+    trackRef.current = track;
+    setCoords(track.coords);
+    setDistance(track.distanceKm);
+
+    if (track.splits.length > before.splits.length) {
+      setSplits(track.splits);
+      const freq = settingsRef.current.voiceFrequency;
+      if (freq === 'every_km' || freq === 'every_5min') {
+        speak(ttsForKmSplit(track.splits[track.splits.length - 1], activityType, t));
+      }
+    }
+    // Re-compute elevation gain every ~10 coords (cheap heuristic)
+    if (Math.floor(track.coords.length / 10) > Math.floor(before.coords.length / 10)) {
+      setElevationGain(computeElevationGain(track.coords));
+    }
+    // Fetch weather once after we have first reliable fix
+    if (!weatherFetchedRef.current) {
+      weatherFetchedRef.current = true;
+      const { lat, lng } = points[0];
+      fetchWeather(lat, lng).then(w => { if (w) setWeather(w); }).catch(() => {});
+    }
+    tickRef.current();
+  };
+  const recordPointsRef = useRef(recordPoints);
+  recordPointsRef.current = recordPoints;
+  const pushCoord = (point: GpsPoint) => recordPointsRef.current([point]);
+
+  const startNativeGps = async () => {
+    const sub = await startRunLocation(
+      (locations) => recordPointsRef.current(locations.map(loc => ({
+        lat: loc.coords.latitude, lng: loc.coords.longitude,
+        timestamp: loc.timestamp, alt: loc.coords.altitude ?? null,
+        accuracy: loc.coords.accuracy,
+      }))),
+      { title: t('run.gps_notification_title'), body: t('run.gps_notification_body') },
+    );
+    if (mountedRef.current) subRef.current = sub;
+    else sub.remove(); // screen closed while GPS was starting
+  };
+
+  const requestAndStart = async () => {
     try {
       // On web: use native navigator.geolocation directly (expo-location's web impl
       // doesn't reliably trigger the browser permission prompt, and iframes may silently block)
@@ -312,7 +345,6 @@ function RunActiveInner() {
               // Start continuous watch
               const watchId = navigator.geolocation.watchPosition(
                 (p) => {
-                  if (pausedRef.current) return;
                   pushCoord({
                     lat: p.coords.latitude, lng: p.coords.longitude,
                     timestamp: p.timestamp, alt: p.coords.altitude ?? null,
@@ -341,7 +373,7 @@ function RunActiveInner() {
           );
         }
       } else {
-        // Native (iOS/Android via Expo Go): use expo-location
+        // Native (iOS/Android)
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== 'granted') {
           setHasLocationPermission(false);
@@ -349,22 +381,14 @@ function RunActiveInner() {
         } else {
           setHasLocationPermission(true);
           setGpsError('');
-          subRef.current = await Location.watchPositionAsync(
-            { accuracy: Location.Accuracy.High, distanceInterval: 5, timeInterval: 2000 },
-            (loc) => {
-              if (pausedRef.current) return;
-              pushCoord({
-                lat: loc.coords.latitude, lng: loc.coords.longitude,
-                timestamp: loc.timestamp, alt: loc.coords.altitude ?? null,
-              });
-            }
-          );
+          await startNativeGps();
         }
       }
     } catch (e: any) {
       setHasLocationPermission(false);
       setGpsError(e?.message || t('run.ui_gps_access_error'));
     }
+    if (!mountedRef.current) return;
     startTimeRef.current = Date.now();
     pausedDurationRef.current = 0;
     setRunning(true);
@@ -373,33 +397,6 @@ function RunActiveInner() {
   const retryGps = async () => {
     setGpsError(''); setHasLocationPermission(null);
     subRef.current?.remove();
-
-    // Shared helper (mirror of requestAndStart's pushCoord)
-    const pushCoord = (npt: Coord) => {
-      setCoords(prev => {
-        let nextDist = distanceRef.current;
-        if (prev.length > 0) {
-          const last = prev[prev.length - 1];
-          const d = haversine(last.lat, last.lng, npt.lat, npt.lng);
-          if (d > 0.002 && d < 0.2) {
-            nextDist = nextDist + d;
-            distanceRef.current = nextDist;
-            setDistance(nextDist);
-          }
-        }
-        const next = [...prev, npt];
-        coordsRef.current = next;
-        if (next.length % 10 === 0) {
-          const gain = computeElevationGain(next);
-          setElevationGain(gain);
-        }
-        if (!weatherFetchedRef.current) {
-          weatherFetchedRef.current = true;
-          fetchWeather(npt.lat, npt.lng).then(w => { if (w) setWeather(w); }).catch(() => {});
-        }
-        return next;
-      });
-    };
 
     // Re-run the same logic
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -414,7 +411,6 @@ function RunActiveInner() {
           });
           const watchId = navigator.geolocation.watchPosition(
             (p) => {
-              if (pausedRef.current) return;
               pushCoord({
                 lat: p.coords.latitude, lng: p.coords.longitude,
                 timestamp: p.timestamp, alt: p.coords.altitude ?? null,
@@ -438,16 +434,7 @@ function RunActiveInner() {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status === 'granted') {
           setHasLocationPermission(true);
-          subRef.current = await Location.watchPositionAsync(
-            { accuracy: Location.Accuracy.High, distanceInterval: 5, timeInterval: 2000 },
-            (loc) => {
-              if (pausedRef.current) return;
-              pushCoord({
-                lat: loc.coords.latitude, lng: loc.coords.longitude,
-                timestamp: loc.timestamp, alt: loc.coords.altitude ?? null,
-              });
-            }
-          );
+          await startNativeGps();
         } else {
           setHasLocationPermission(false);
           setGpsError(t('run.gps_denied_device'));
@@ -460,6 +447,7 @@ function RunActiveInner() {
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     // Check if permission was previously denied - helps diagnose
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && (navigator as any).permissions?.query) {
       (navigator as any).permissions.query({ name: 'geolocation' })
@@ -473,7 +461,7 @@ function RunActiveInner() {
         .catch(() => {});
     }
     requestAndStart();
-    return () => { subRef.current?.remove(); };
+    return () => { mountedRef.current = false; subRef.current?.remove(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -497,6 +485,14 @@ function RunActiveInner() {
   const stop = async () => {
     subRef.current?.remove();
     setRunning(false);
+    setPaused(true); // freezes the time, also if saving fails and is retried
+    // Read the refs: the state on screen can lag behind after a locked screen
+    const { coords, distanceKm: distance, splits } = trackRef.current;
+    const elapsed = Math.floor(elapsedNow());
+    const elevationGain = computeElevationGain(coords);
+    const calories = estimateCalories({
+      activity: activityType, distanceKm: distance, elapsedSec: elapsed, weightKg: settingsRef.current.weightKg,
+    });
     const pace = distance > 0 ? (elapsed / 60) / distance : null;
     try {
       const hrSamples = hrSamplesRef.current;
@@ -514,7 +510,7 @@ function RunActiveInner() {
         duration_seconds: elapsed,
         distance_km: Number(distance.toFixed(3)),
         avg_pace_min_per_km: pace,
-        calories: liveCalories || Math.round(distance * activity.kcalPerKm),
+        calories: calories || Math.round(distance * activity.kcalPerKm),
         elevation_gain_m: elevationGain || null,
         splits: splits.map(s => ({
           km: s.km,
@@ -643,7 +639,7 @@ function RunActiveInner() {
   const doManualLap = () => {
     if (!running || isPaused) return;
     const total = elapsedRef.current;
-    const dist = distanceRef.current;
+    const dist = trackRef.current.distanceKm;
     const prevKm = lastLapAnchorRef.current.km;
     const prevSec = lastLapAnchorRef.current.sec;
     const lap: ManualLap = {
@@ -903,7 +899,7 @@ function RunActiveInner() {
           <TouchableOpacity
             testID="pause-button"
             style={styles.pauseBtn}
-            onPress={() => { setIsPaused(p => !p); setAutoPaused(false); }}
+            onPress={() => setPaused(!pausedRef.current)}
             activeOpacity={0.85}
           >
             <Ionicons name={isPaused ? 'play' : 'pause'} size={26} color="#FFFFFF" />
@@ -969,16 +965,6 @@ function formatTime(total: number) {
   return h > 0
     ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
     : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function haversine(lat1: number, lon1: number, lat2: number, lon2: number) {
-  const R = 6371; // km
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
 }
 
 function RoutePreview({ coords }: { coords: { lat: number; lng: number }[] }) {
