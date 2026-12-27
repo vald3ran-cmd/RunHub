@@ -16,6 +16,7 @@ import { initCrashReporting, setUser as setCrashUser, setAttribute as setCrashAt
 import { loadStoredLocale } from '../src/i18n';
 import { ReferralModal } from '../src/ReferralModal';
 import { redeemReferral } from '../src/referral';
+import { clearOrphanRunLocation } from '../src/runLocation';
 import {
   useFonts,
   Inter_400Regular,
@@ -36,6 +37,8 @@ function RootNav() {
   // Initialize Crash Reporting (Firebase Crashlytics) — deve essere il PRIMO useEffect per catturare crash di startup
   useEffect(() => {
     initCrashReporting().catch(() => {});
+    // Stop GPS tracking left running if the app was killed during a run
+    clearOrphanRunLocation();
     // Init i18n (loads stored locale or detects device locale)
     loadStoredLocale().catch(() => {});
   }, []);

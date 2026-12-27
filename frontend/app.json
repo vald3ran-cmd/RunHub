@@ -32,7 +32,7 @@
         "UISupportedInterfaceOrientations": [
           "UIInterfaceOrientationPortrait"
         ],
-        "NSLocationWhenInUseUsageDescription": "Traccia il tuo percorso e la distanza",
+        "NSLocationWhenInUseUsageDescription": "Registra percorso e distanza della tua corsa, anche a schermo bloccato",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "Traccia il tuo percorso e la distanza",
         "NSUserTrackingUsageDescription": "Personalizza gli annunci con pubblicita' pertinenti ai tuoi interessi.",
         "NSHealthShareUsageDescription": "Sincronizza passi, distanza, battito e calorie da Apple Health.",
@@ -100,7 +100,9 @@
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "Traccia il tuo percorso di corsa"
+          "locationAlwaysAndWhenInUsePermission": "Traccia il tuo percorso di corsa",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       [

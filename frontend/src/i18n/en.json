@@ -333,6 +333,8 @@
     "gps_denied_device": "Permission denied. Check your device settings.",
     "gps_denied_native": "GPS permission denied — timer active without tracking",
     "gps_denied_prior": "GPS permission previously denied. Click 🔒 icon next to URL → Location → Allow → reload the page.",
+    "gps_notification_title": "RunHub is recording",
+    "gps_notification_body": "GPS stays on even with the screen locked",
     "gps_waiting_signal": "WAITING FOR GPS SIGNAL...",
     "gps_not_active": "GPS NOT ACTIVE",
     "activate_gps": "ENABLE GPS",

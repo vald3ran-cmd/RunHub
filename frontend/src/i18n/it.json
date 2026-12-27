@@ -333,6 +333,8 @@
     "gps_denied_device": "Permesso negato. Controlla le impostazioni del device.",
     "gps_denied_native": "Permesso GPS negato — cronometro attivo senza tracciamento",
     "gps_denied_prior": "Permesso GPS negato in precedenza. Click icona 🔒 accanto all'URL → Posizione → Consenti → ricarica la pagina.",
+    "gps_notification_title": "RunHub sta registrando",
+    "gps_notification_body": "Il GPS resta attivo anche a schermo bloccato",
     "gps_waiting_signal": "IN ATTESA SEGNALE GPS...",
     "gps_not_active": "GPS NON ATTIVO",
     "activate_gps": "ATTIVA GPS",
